@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 300" width="400" height="300">
+  <defs>
+    <linearGradient id="bg-table" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#ECE6DA"/>
+      <stop offset="100%" stop-color="#D9CEB9"/>
+    </linearGradient>
+    <radialGradient id="plate-grad" cx="0.45" cy="0.4" r="0.65">
+      <stop offset="0%" stop-color="#FAF7F0"/>
+      <stop offset="75%" stop-color="#E7E0D3"/>
+      <stop offset="100%" stop-color="#D3C9B7"/>
+    </radialGradient>
+    <linearGradient id="tofu-top" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#F2CE85"/>
+      <stop offset="100%" stop-color="#D99B43"/>
+    </linearGradient>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="7"/>
+    </filter>
+  </defs>
+
+  <rect width="400" height="300" fill="url(#bg-table)"/>
+
+  <!-- Stoneware Plate -->
+  <ellipse cx="205" cy="172" rx="128" ry="80" fill="#8A795E" opacity="0.24" filter="url(#shadow)"/>
+  <ellipse cx="200" cy="164" rx="124" ry="76" fill="url(#plate-grad)" stroke="#C6BCAE" stroke-width="1.5"/>
+  <ellipse cx="200" cy="164" rx="102" ry="60" fill="#F4EFE6" stroke="#DDD4C5" stroke-width="1"/>
+
+  <!-- Crispy Golden Tofu Cubes -->
+  <g stroke="#B87A2A" stroke-width="1">
+    <path d="M138 148 L170 138 L188 152 L156 164 Z" fill="url(#tofu-top)"/>
+    <path d="M138 148 L156 164 L156 184 L138 168 Z" fill="#C48332"/>
+    <path d="M156 164 L188 152 L188 172 L156 184 Z" fill="#A96B22"/>
+
+    <path d="M192 122 L224 114 L242 128 L210 138 Z" fill="url(#tofu-top)"/>
+    <path d="M192 122 L210 138 L210 158 L192 142 Z" fill="#C48332"/>
+    <path d="M210 138 L242 128 L242 148 L210 158 Z" fill="#A96B22"/>
+
+    <path d="M222 152 L256 142 L272 156 L238 168 Z" fill="url(#tofu-top)"/>
+    <path d="M222 152 L238 168 L238 188 L222 172 Z" fill="#C48332"/>
+    <path d="M238 168 L272 156 L272 176 L238 188 Z" fill="#A96B22"/>
+
+    <path d="M168 166 L202 156 L218 170 L184 182 Z" fill="url(#tofu-top)"/>
+    <path d="M168 166 L184 182 L184 202 L168 186 Z" fill="#C48332"/>
+    <path d="M184 182 L218 170 L218 190 L184 202 Z" fill="#A96B22"/>
+
+    <path d="M196 178 L228 168 L244 182 L212 194 Z" fill="url(#tofu-top)"/>
+    <path d="M196 178 L212 194 L212 210 L196 196 Z" fill="#C48332"/>
+    <path d="M212 194 L244 182 L244 200 L212 210 Z" fill="#A96B22"/>
+  </g>
+
+  <!-- Fried Garlic Bits, Red Chili & Scallions -->
+  <g>
+    <ellipse cx="164" cy="150" rx="4" ry="2.5" fill="#B87A2A" opacity="0.8"/>
+    <ellipse cx="216" cy="128" rx="4.5" ry="2.5" fill="#9E621C" opacity="0.85"/>
+    <ellipse cx="242" cy="156" rx="4" ry="2.5" fill="#9E621C" opacity="0.85"/>
+    <ellipse cx="190" cy="170" rx="4" ry="2.5" fill="#9E621C" opacity="0.85"/>
+
+    <!-- Sliced Red Chilies -->
+    <circle cx="176" cy="152" r="4" fill="#C8281E"/>
+    <circle cx="176" cy="152" r="1.5" fill="#FDE68A"/>
+    <circle cx="226" cy="144" r="4" fill="#C8281E"/>
+    <circle cx="226" cy="144" r="1.5" fill="#FDE68A"/>
+    <circle cx="204" cy="176" r="4" fill="#C8281E"/>
+    <circle cx="204" cy="176" r="1.5" fill="#FDE68A"/>
+
+    <!-- Scallion Rings -->
+    <circle cx="158" cy="162" r="4.5" fill="none" stroke="#3F7D42" stroke-width="2.2"/>
+    <circle cx="208" cy="136" r="4" fill="none" stroke="#3F7D42" stroke-width="2.2"/>
+    <circle cx="248" cy="166" r="4.5" fill="none" stroke="#3F7D42" stroke-width="2.2"/>
+    <circle cx="186" cy="186" r="4" fill="none" stroke="#4D914E" stroke-width="2"/>
+  </g>
+</svg>

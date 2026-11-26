@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 300" width="400" height="300">
+  <defs>
+    <linearGradient id="bg-linen" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#EDE7DA"/>
+      <stop offset="60%" stop-color="#E3DAC8"/>
+      <stop offset="100%" stop-color="#D7CCB7"/>
+    </linearGradient>
+    <radialGradient id="window-light" cx="0.25" cy="0.2" r="0.75">
+      <stop offset="0%" stop-color="#FFFBF2" stop-opacity="0.75"/>
+      <stop offset="100%" stop-color="#FFFBF2" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="tea-amber" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#E39D46" stop-opacity="0.88"/>
+      <stop offset="55%" stop-color="#C87424" stop-opacity="0.92"/>
+      <stop offset="100%" stop-color="#9A4E12" stop-opacity="0.96"/>
+    </linearGradient>
+    <linearGradient id="glass-sheen" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.45"/>
+      <stop offset="22%" stop-color="#FFFFFF" stop-opacity="0.08"/>
+      <stop offset="82%" stop-color="#FFFFFF" stop-opacity="0.05"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.32"/>
+    </linearGradient>
+    <filter id="soft-shadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="6"/>
+    </filter>
+  </defs>
+
+  <rect width="400" height="300" fill="url(#bg-linen)"/>
+  <rect width="400" height="300" fill="url(#window-light)"/>
+  <path d="M0 225 Q200 218 400 225 L400 300 L0 300 Z" fill="#D5C8B2" opacity="0.55"/>
+
+  <!-- Coaster shadow & stoneware coaster -->
+  <ellipse cx="206" cy="242" rx="82" ry="20" fill="#8C7A60" opacity="0.28" filter="url(#soft-shadow)"/>
+  <ellipse cx="200" cy="238" rx="76" ry="18" fill="#CFC6B6" stroke="#B6AB98" stroke-width="1.5"/>
+  <ellipse cx="200" cy="235" rx="68" ry="14" fill="#EFEAE0"/>
+
+  <!-- Tall Iced Tea Glass -->
+  <path d="M158 68 L242 68 L233 234 Q232 242 200 242 Q168 242 167 234 Z" fill="#F8F5EE" fill-opacity="0.5" stroke="#D2C8B8" stroke-width="1.5"/>
+  <!-- Amber Tea Liquid -->
+  <path d="M161 102 L239 102 L231 231 Q230 238 200 238 Q170 238 169 231 Z" fill="url(#tea-amber)"/>
+  <ellipse cx="200" cy="102" rx="39" ry="7" fill="#EBB265" opacity="0.85"/>
+
+  <!-- Ice Cubes -->
+  <g opacity="0.72">
+    <rect x="172" y="106" width="24" height="22" rx="4" transform="rotate(-12 184 117)" fill="#FFF9EE" stroke="#FFFFFF" stroke-width="1"/>
+    <rect x="202" y="110" width="23" height="21" rx="4" transform="rotate(14 213 120)" fill="#FFFDF7" stroke="#FFFFFF" stroke-width="1"/>
+    <rect x="184" y="136" width="25" height="23" rx="4" transform="rotate(7 196 147)" fill="#FFF6E5" stroke="#FFFFFF" stroke-width="1"/>
+  </g>
+
+  <!-- Whole Lychee Fruits -->
+  <g>
+    <ellipse cx="185" cy="196" rx="15" ry="14" fill="#F5EDE0" stroke="#DFD0BA" stroke-width="1"/>
+    <ellipse cx="183" cy="194" rx="5" ry="4" fill="#A65E3E" opacity="0.25"/>
+    <ellipse cx="212" cy="184" rx="15" ry="14" fill="#F8F1E6" stroke="#DFD0BA" stroke-width="1"/>
+    <ellipse cx="211" cy="182" rx="5" ry="4" fill="#A65E3E" opacity="0.25"/>
+  </g>
+
+  <!-- Fresh Mint Leaves -->
+  <g transform="translate(208, 86)">
+    <path d="M0 16 C-8 2 -4 -12 8 -18 C14 -6 10 10 0 16 Z" fill="#2E6F40" stroke="#1E4E2B" stroke-width="0.8"/>
+    <path d="M2 16 C12 6 24 2 30 -6 C22 -14 8 -6 2 16 Z" fill="#3B8750" stroke="#1E4E2B" stroke-width="0.8"/>
+    <path d="M-2 15 C-14 8 -22 -2 -22 -12 C-10 -12 -2 -2 -2 15 Z" fill="#46965B" stroke="#1E4E2B" stroke-width="0.8"/>
+  </g>
+
+  <!-- Glass Sheen & Rim -->
+  <path d="M158 68 L242 68 L233 234 Q232 242 200 242 Q168 242 167 234 Z" fill="url(#glass-sheen)"/>
+  <ellipse cx="200" cy="68" rx="42" ry="7" fill="none" stroke="#FFFFFF" stroke-opacity="0.7" stroke-width="1.5"/>
+</svg>

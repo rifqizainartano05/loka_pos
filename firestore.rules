@@ -1,0 +1,738 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Assumed Data Model
+    // ===============================================================
+    //
+    // This security rules file assumes a strictly tenant-isolated POS data tree
+    // rooted at /stores/{userId}, where userId equals request.auth.uid.
+    //
+    // Collection: stores
+    // Document ID: {userId} (must match request.auth.uid)
+    // Fields:
+    //   - ownerUid: string (required, immutable, must equal userId / request.auth.uid)
+    //   - email: string (required, max 254 chars; '' for phone auth or valid email)
+    //   - phoneNumber: string (required, max 32 chars; '' or E.164 phone)
+    //   - displayName: string (required, max 120 chars)
+    //   - createdAt: timestamp (required, immutable, == request.time on create)
+    //   - updatedAt: timestamp (required, == request.time on create and update)
+    //
+    // Subcollection: stores/{userId}/laporan_settings
+    // Document ID: config (singleton settings document)
+    // Fields:
+    //   - storeName: string (required, 0..120 chars)
+    //   - tagline: string (required, 0..200 chars)
+    //   - address: string (required, 0..300 chars)
+    //   - phone: string (required, 0..40 chars)
+    //   - receiptFooter: string (required, 0..500 chars)
+    //   - cashierName: string (required, 0..100 chars)
+    //   - taxEnabled: bool (required)
+    //   - taxRate: number (required, 0..100)
+    //   - serviceChargeEnabled: bool (required)
+    //   - serviceChargeRate: number (required, 0..100)
+    //   - tables: list<string> (required, 1..100 items, each string 1..50 chars, total <= 3000 chars)
+    //   - qrisPayload: string (optional, 0..2000 chars)
+    //   - qrisImageFallback: string (optional, '' or http(s) URL <= 2048 or raster data:image/* <= 850000 chars)
+    //   - updatedAt: timestamp (required, == request.time on create and update)
+    //
+    // Subcollection: stores/{userId}/menu_categories
+    // Document ID: {categoryId}
+    // Fields:
+    //   - id: string (required, immutable, == categoryId, 1..64 chars)
+    //   - name: string (required, 1..60 chars)
+    //   - accent: string (required, hex color #RGB or #RRGGBB)
+    //   - sortOrder: number (required, 0..10000)
+    //   - createdAt: timestamp (required, immutable, == request.time on create)
+    //
+    // Subcollection: stores/{userId}/menu_modifiers
+    // Document ID: {groupId}
+    // Fields:
+    //   - id: string (required, immutable, == groupId, 1..64 chars)
+    //   - name: string (required, 1..80 chars)
+    //   - required: bool (required)
+    //   - multiSelect: bool (required)
+    //   - options: list<ModifierOption> (required, 1..30 items; { id, label, priceDelta >= 0 })
+    //
+    // Subcollection: stores/{userId}/menu_products
+    // Document ID: {productId}
+    // Fields:
+    //   - id: string (required, immutable, == productId, 1..64 chars)
+    //   - sku: string (required, 1..40 chars)
+    //   - name: string (required, 1..120 chars)
+    //   - categoryId: string (required, 1..64 chars)
+    //   - price: number (required, 0..100000000)
+    //   - cost: number (required, 0..100000000)
+    //   - available: bool (required)
+    //   - trackStock: bool (required)
+    //   - stock: number (required, 0..1000000)
+    //   - lowStockThreshold: number (required, 0..1000000)
+    //   - accentColor: string (required, hex color #RGB or #RRGGBB)
+    //   - modifierGroupIds: list<string> (required, 0..20 items, total <= 1300 chars)
+    //   - description: string (optional, 0..500 chars)
+    //   - imageUrl: string (optional, '', relative /images/... path, http(s) URL <= 2048, or raster data:image/* <= 400000 chars)
+    //   - createdAt: timestamp (required, immutable, == request.time on create)
+    //   - updatedAt: timestamp (required, == request.time on create and update)
+    //
+    // Subcollection: stores/{userId}/kasir_holds
+    // Document ID: {holdId}
+    // Fields:
+    //   - id: string (required, immutable, == holdId, 1..64 chars)
+    //   - label: string (required, 0..120 chars)
+    //   - orderType: string (required, 'dine_in' | 'takeaway' | 'delivery')
+    //   - tableNumber: string (required, 0..60 chars)
+    //   - customerName: string (required, 0..100 chars)
+    //   - items: list<CartItem> (required, 1..200 items)
+    //   - discount: map<DiscountConfig> | null (required)
+    //   - heldAt: string (required, ISO 8601 date string, max 40 chars)
+    //   - serverCreatedAt: timestamp (required, immutable, == request.time on create)
+    //
+    // Subcollection: stores/{userId}/pesanan_orders
+    // Document ID: {orderId}
+    // Fields:
+    //   - id: string (required, immutable, == orderId, 1..64 chars)
+    //   - invoiceNumber: string (required, immutable, 1..40 chars)
+    //   - createdAt: string (required, immutable, ISO 8601 date string, max 40 chars)
+    //   - serverCreatedAt: timestamp (required, immutable, == request.time on create)
+    //   - orderType: string (required, immutable, 'dine_in' | 'takeaway' | 'delivery')
+    //   - tableNumber: string (required, immutable, 0..60 chars)
+    //   - customerName: string (required, immutable, 0..100 chars)
+    //   - cashierName: string (required, immutable, 0..100 chars)
+    //   - shiftId: string (required, immutable, 1..64 chars)
+    //   - items: list<CartItem> (required, immutable, 1..200 items)
+    //   - subtotal: number (required, immutable, 0..1000000000)
+    //   - discountAmount: number (required, immutable, 0..subtotal)
+    //   - discountLabel: string (optional, immutable, 0..100 chars)
+    //   - serviceChargeRate: number (required, immutable, 0..100)
+    //   - serviceChargeAmount: number (required, immutable, 0..1000000000)
+    //   - taxRate: number (required, immutable, 0..100)
+    //   - taxAmount: number (required, immutable, 0..1000000000)
+    //   - total: number (required, immutable, 0..1000000000)
+    //   - payment: map<PaymentBreakdown> (required, immutable)
+    //   - kitchenStatus: string (required, 'preparing' | 'ready' | 'completed')
+    //   - status: string (required, 'paid' | 'void'; transitions only paid -> void)
+    //   - voidReason: string (optional on create if paid, required on void, 1..200 chars)
+    //   - voidedAt: string (optional on create if paid, required on void, ISO 8601 max 40 chars)
+    //
+    // Subcollection: stores/{userId}/laporan_shifts
+    // Document ID: {shiftId}
+    // Fields:
+    //   - id: string (required, immutable, == shiftId, 1..64 chars)
+    //   - openedAt: string (required, immutable, ISO 8601 date string, max 40 chars)
+    //   - serverOpenedAt: timestamp (required, immutable, == request.time on create)
+    //   - closedAt: string (optional on open, required on closed, ISO 8601 max 40 chars)
+    //   - cashierName: string (required, 0..100 chars; mutable only while open)
+    //   - openingCash: number (required, immutable, 0..1000000000)
+    //   - closingCashActual: number (optional on open, required on closed, 0..1000000000)
+    //   - movements: list<CashMovement> (required, 0..500 items; append-only while open)
+    //   - status: string (required, 'open' | 'closed'; transitions only open -> closed)
+    //
+    // ===============================================================
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function ownerUidUnchanged(userId) {
+      return 'ownerUid' in request.resource.data &&
+        request.resource.data.ownerUid == userId &&
+        request.resource.data.ownerUid == request.auth.uid;
+    }
+
+    function ownerUidNotModified() {
+      return 'ownerUid' in request.resource.data &&
+        request.resource.data.ownerUid == resource.data.ownerUid;
+    }
+
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isValidString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isValidOptionalString(field, minLen, maxLen) {
+      return !(field in request.resource.data) ||
+        isValidString(request.resource.data[field], minLen, maxLen);
+    }
+
+    function isValidNumber(val, minVal, maxVal) {
+      return val is number && val >= minVal && val <= maxVal;
+    }
+
+    function isValidUrl(url) {
+      return url is string &&
+        url.size() <= 2048 &&
+        (url.matches("^https://.*") || url.matches("^http://.*"));
+    }
+
+    function isValidRelativeImagePath(path) {
+      return path is string &&
+        path.size() >= 2 &&
+        path.size() <= 512 &&
+        path.matches("^/[a-zA-Z0-9._/% -]+$") &&
+        !path.matches("^//.*") &&
+        !path.matches(".*\\.\\..*");
+    }
+
+    function isValidRasterDataUrl(val, maxLen) {
+      return val is string &&
+        val.size() >= 24 &&
+        val.size() <= maxLen &&
+        (
+          val[0:22] == 'data:image/png;base64,' ||
+          val[0:23] == 'data:image/jpeg;base64,' ||
+          val[0:22] == 'data:image/jpg;base64,' ||
+          val[0:23] == 'data:image/webp;base64,' ||
+          val[0:22] == 'data:image/gif;base64,' ||
+          val[0:23] == 'data:image/avif;base64,'
+        );
+    }
+
+    function isValidEmail(email) {
+      return email is string &&
+        email.size() <= 254 &&
+        email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
+    }
+
+    function isValidDateString(dateStr) {
+      return dateStr is string &&
+        dateStr.size() >= 19 &&
+        dateStr.size() <= 40 &&
+        dateStr.matches("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?(Z|[+-]\\d{2}:\\d{2})?$");
+    }
+
+    function isValidHexColor(color) {
+      return color is string &&
+        color.matches("^#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6})$");
+    }
+
+    function isValidList(list, maxSize) {
+      return list is list && list.size() <= maxSize;
+    }
+
+    function isValidOrderType(orderType) {
+      return orderType is string && orderType in ['dine_in', 'takeaway', 'delivery'];
+    }
+
+    // ===============================================================
+    // Domain Validators (Nested Structures)
+    // ===============================================================
+
+    function isValidModifierOption(opt) {
+      return opt is map &&
+        opt.keys().hasAll(['id', 'label', 'priceDelta']) &&
+        opt.keys().hasOnly(['id', 'label', 'priceDelta']) &&
+        isValidString(opt.id, 1, 64) &&
+        isValidString(opt.label, 1, 80) &&
+        isValidNumber(opt.priceDelta, 0, 100000000);
+    }
+
+    function isValidSelectedModifier(mod) {
+      return mod is map &&
+        mod.keys().hasAll(['groupId', 'groupName', 'optionId', 'optionLabel', 'priceDelta']) &&
+        mod.keys().hasOnly(['groupId', 'groupName', 'optionId', 'optionLabel', 'priceDelta']) &&
+        isValidString(mod.groupId, 1, 64) &&
+        isValidString(mod.groupName, 1, 80) &&
+        isValidString(mod.optionId, 1, 64) &&
+        isValidString(mod.optionLabel, 1, 80) &&
+        isValidNumber(mod.priceDelta, 0, 100000000);
+    }
+
+    function isValidCartItem(item) {
+      return item is map &&
+        item.keys().hasAll([
+          'cartItemId', 'productId', 'sku', 'name',
+          'basePrice', 'cost', 'unitPrice', 'quantity', 'modifiers', 'note'
+        ]) &&
+        item.keys().hasOnly([
+          'cartItemId', 'productId', 'sku', 'name',
+          'basePrice', 'cost', 'unitPrice', 'quantity', 'modifiers', 'note'
+        ]) &&
+        isValidString(item.cartItemId, 1, 64) &&
+        isValidString(item.productId, 1, 64) &&
+        isValidString(item.sku, 1, 40) &&
+        isValidString(item.name, 1, 120) &&
+        isValidNumber(item.basePrice, 0, 100000000) &&
+        isValidNumber(item.cost, 0, 100000000) &&
+        isValidNumber(item.unitPrice, 0, 100000000) &&
+        isValidNumber(item.quantity, 1, 10000) &&
+        isValidList(item.modifiers, 30) &&
+        (
+          item.modifiers.size() == 0 ||
+          (
+            isValidSelectedModifier(item.modifiers[0]) &&
+            isValidSelectedModifier(item.modifiers[item.modifiers.size() - 1])
+          )
+        ) &&
+        isValidString(item.note, 0, 200);
+    }
+
+    function isValidDiscountConfig(discount) {
+      return discount is map &&
+        discount.keys().hasAll(['type', 'value', 'label']) &&
+        discount.keys().hasOnly(['type', 'value', 'label']) &&
+        discount.type is string &&
+        discount.type in ['percent', 'fixed'] &&
+        isValidNumber(discount.value, 0, 100000000) &&
+        (discount.type != 'percent' || discount.value <= 100) &&
+        isValidString(discount.label, 1, 100);
+    }
+
+    function isValidPaymentBreakdown(payment, orderTotal) {
+      return payment is map &&
+        payment.keys().hasAll(['method']) &&
+        payment.keys().hasOnly([
+          'method', 'cashTendered', 'changeAmount',
+          'cashPart', 'nonCashPart', 'nonCashMethod', 'referenceCode'
+        ]) &&
+        payment.method is string &&
+        payment.method in ['cash', 'qris', 'card', 'split'] &&
+        (!('cashTendered' in payment) || isValidNumber(payment.cashTendered, 0, 1000000000)) &&
+        (!('changeAmount' in payment) || isValidNumber(payment.changeAmount, 0, 1000000000)) &&
+        (!('cashPart' in payment) || isValidNumber(payment.cashPart, 0, 1000000000)) &&
+        (!('nonCashPart' in payment) || isValidNumber(payment.nonCashPart, 0, 1000000000)) &&
+        (!('nonCashMethod' in payment) || (payment.nonCashMethod is string && payment.nonCashMethod in ['qris', 'card'])) &&
+        (!('referenceCode' in payment) || isValidString(payment.referenceCode, 0, 100)) &&
+        (
+          payment.method != 'cash' ||
+          (
+            'cashTendered' in payment &&
+            'changeAmount' in payment &&
+            payment.cashTendered >= orderTotal
+          )
+        ) &&
+        (
+          payment.method != 'split' ||
+          (
+            'cashPart' in payment &&
+            'nonCashPart' in payment &&
+            'nonCashMethod' in payment &&
+            math.abs((payment.cashPart + payment.nonCashPart) - orderTotal) <= 1
+          )
+        );
+    }
+
+    function isValidCashMovement(mov) {
+      return mov is map &&
+        mov.keys().hasAll(['id', 'type', 'amount', 'reason', 'createdAt', 'cashierName']) &&
+        mov.keys().hasOnly(['id', 'type', 'amount', 'reason', 'createdAt', 'cashierName']) &&
+        isValidString(mov.id, 1, 64) &&
+        mov.type is string &&
+        mov.type in ['in', 'out'] &&
+        isValidNumber(mov.amount, 1, 1000000000) &&
+        isValidString(mov.reason, 1, 200) &&
+        isValidDateString(mov.createdAt) &&
+        isValidString(mov.cashierName, 0, 100);
+    }
+
+    // ===============================================================
+    // Domain Validators (Collections)
+    // ===============================================================
+
+    function isValidStore(data, userId) {
+      return hasRequiredFields([
+          'ownerUid', 'email', 'phoneNumber', 'displayName', 'createdAt', 'updatedAt'
+        ]) &&
+        hasOnlyAllowedFields([
+          'ownerUid', 'email', 'phoneNumber', 'displayName', 'createdAt', 'updatedAt'
+        ]) &&
+        data.ownerUid == userId &&
+        data.email is string &&
+        (data.email == '' || isValidEmail(data.email)) &&
+        isValidString(data.phoneNumber, 0, 32) &&
+        isValidString(data.displayName, 0, 120) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidStoreSettings(data) {
+      return hasRequiredFields([
+          'storeName', 'tagline', 'address', 'phone', 'receiptFooter', 'cashierName',
+          'taxEnabled', 'taxRate', 'serviceChargeEnabled', 'serviceChargeRate',
+          'tables', 'updatedAt'
+        ]) &&
+        hasOnlyAllowedFields([
+          'storeName', 'tagline', 'address', 'phone', 'receiptFooter', 'cashierName',
+          'taxEnabled', 'taxRate', 'serviceChargeEnabled', 'serviceChargeRate',
+          'tables', 'qrisPayload', 'qrisImageFallback', 'updatedAt'
+        ]) &&
+        isValidString(data.storeName, 0, 120) &&
+        isValidString(data.tagline, 0, 200) &&
+        isValidString(data.address, 0, 300) &&
+        isValidString(data.phone, 0, 40) &&
+        isValidString(data.receiptFooter, 0, 500) &&
+        isValidString(data.cashierName, 0, 100) &&
+        data.taxEnabled is bool &&
+        isValidNumber(data.taxRate, 0, 100) &&
+        data.serviceChargeEnabled is bool &&
+        isValidNumber(data.serviceChargeRate, 0, 100) &&
+        data.tables is list &&
+        data.tables.size() >= 1 &&
+        data.tables.size() <= 100 &&
+        isValidString(data.tables[0], 1, 50) &&
+        isValidString(data.tables[data.tables.size() - 1], 1, 50) &&
+        data.tables.join(',').size() <= 3000 &&
+        isValidOptionalString('qrisPayload', 0, 2000) &&
+        (
+          !('qrisImageFallback' in data) ||
+          data.qrisImageFallback == '' ||
+          isValidUrl(data.qrisImageFallback) ||
+          isValidRasterDataUrl(data.qrisImageFallback, 850000)
+        ) &&
+        data.updatedAt is timestamp &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidCategory(data, categoryId) {
+      return hasRequiredFields(['id', 'name', 'accent', 'sortOrder', 'createdAt']) &&
+        hasOnlyAllowedFields(['id', 'name', 'accent', 'sortOrder', 'createdAt']) &&
+        isValidString(data.id, 1, 64) &&
+        data.id == categoryId &&
+        isValidString(data.name, 1, 60) &&
+        isValidHexColor(data.accent) &&
+        isValidNumber(data.sortOrder, 0, 10000) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidModifierGroup(data, groupId) {
+      return hasRequiredFields(['id', 'name', 'required', 'multiSelect', 'options']) &&
+        hasOnlyAllowedFields(['id', 'name', 'required', 'multiSelect', 'options']) &&
+        isValidString(data.id, 1, 64) &&
+        data.id == groupId &&
+        isValidString(data.name, 1, 80) &&
+        data.required is bool &&
+        data.multiSelect is bool &&
+        data.options is list &&
+        data.options.size() >= 1 &&
+        data.options.size() <= 30 &&
+        isValidModifierOption(data.options[0]) &&
+        isValidModifierOption(data.options[data.options.size() - 1]);
+    }
+
+    function isValidProduct(data, productId) {
+      return hasRequiredFields([
+          'id', 'sku', 'name', 'categoryId', 'price', 'cost',
+          'available', 'trackStock', 'stock', 'lowStockThreshold',
+          'accentColor', 'modifierGroupIds', 'createdAt', 'updatedAt'
+        ]) &&
+        hasOnlyAllowedFields([
+          'id', 'sku', 'name', 'categoryId', 'price', 'cost',
+          'available', 'trackStock', 'stock', 'lowStockThreshold',
+          'accentColor', 'modifierGroupIds', 'description', 'imageUrl',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidString(data.id, 1, 64) &&
+        data.id == productId &&
+        isValidString(data.sku, 1, 40) &&
+        isValidString(data.name, 1, 120) &&
+        isValidString(data.categoryId, 1, 64) &&
+        isValidNumber(data.price, 0, 100000000) &&
+        isValidNumber(data.cost, 0, 100000000) &&
+        data.available is bool &&
+        data.trackStock is bool &&
+        isValidNumber(data.stock, 0, 1000000) &&
+        isValidNumber(data.lowStockThreshold, 0, 1000000) &&
+        isValidHexColor(data.accentColor) &&
+        isValidList(data.modifierGroupIds, 20) &&
+        (
+          data.modifierGroupIds.size() == 0 ||
+          (
+            isValidString(data.modifierGroupIds[0], 1, 64) &&
+            isValidString(data.modifierGroupIds[data.modifierGroupIds.size() - 1], 1, 64) &&
+            data.modifierGroupIds.join(',').size() <= 1300
+          )
+        ) &&
+        isValidOptionalString('description', 0, 500) &&
+        (
+          !('imageUrl' in data) ||
+          data.imageUrl == '' ||
+          isValidUrl(data.imageUrl) ||
+          isValidRelativeImagePath(data.imageUrl) ||
+          isValidRasterDataUrl(data.imageUrl, 400000)
+        ) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidHeldOrder(data, holdId) {
+      return hasRequiredFields([
+          'id', 'label', 'orderType', 'tableNumber', 'customerName',
+          'items', 'discount', 'heldAt', 'serverCreatedAt'
+        ]) &&
+        hasOnlyAllowedFields([
+          'id', 'label', 'orderType', 'tableNumber', 'customerName',
+          'items', 'discount', 'heldAt', 'serverCreatedAt'
+        ]) &&
+        isValidString(data.id, 1, 64) &&
+        data.id == holdId &&
+        isValidString(data.label, 0, 120) &&
+        isValidOrderType(data.orderType) &&
+        isValidString(data.tableNumber, 0, 60) &&
+        isValidString(data.customerName, 0, 100) &&
+        data.items is list &&
+        data.items.size() >= 1 &&
+        data.items.size() <= 200 &&
+        isValidCartItem(data.items[0]) &&
+        isValidCartItem(data.items[data.items.size() - 1]) &&
+        (data.discount == null || isValidDiscountConfig(data.discount)) &&
+        isValidDateString(data.heldAt) &&
+        data.serverCreatedAt is timestamp;
+    }
+
+    function isValidOrder(data, orderId) {
+      return hasRequiredFields([
+          'id', 'invoiceNumber', 'createdAt', 'serverCreatedAt', 'orderType',
+          'tableNumber', 'customerName', 'cashierName', 'shiftId', 'items',
+          'subtotal', 'discountAmount', 'serviceChargeRate', 'serviceChargeAmount',
+          'taxRate', 'taxAmount', 'total', 'payment', 'kitchenStatus', 'status'
+        ]) &&
+        hasOnlyAllowedFields([
+          'id', 'invoiceNumber', 'createdAt', 'serverCreatedAt', 'orderType',
+          'tableNumber', 'customerName', 'cashierName', 'shiftId', 'items',
+          'subtotal', 'discountAmount', 'discountLabel', 'serviceChargeRate',
+          'serviceChargeAmount', 'taxRate', 'taxAmount', 'total', 'payment',
+          'kitchenStatus', 'status', 'voidReason', 'voidedAt'
+        ]) &&
+        isValidString(data.id, 1, 64) &&
+        data.id == orderId &&
+        isValidString(data.invoiceNumber, 1, 40) &&
+        isValidDateString(data.createdAt) &&
+        data.serverCreatedAt is timestamp &&
+        isValidOrderType(data.orderType) &&
+        isValidString(data.tableNumber, 0, 60) &&
+        isValidString(data.customerName, 0, 100) &&
+        isValidString(data.cashierName, 0, 100) &&
+        isValidString(data.shiftId, 1, 64) &&
+        data.items is list &&
+        data.items.size() >= 1 &&
+        data.items.size() <= 200 &&
+        isValidCartItem(data.items[0]) &&
+        isValidCartItem(data.items[data.items.size() - 1]) &&
+        isValidNumber(data.subtotal, 0, 1000000000) &&
+        isValidNumber(data.discountAmount, 0, data.subtotal) &&
+        isValidOptionalString('discountLabel', 0, 100) &&
+        isValidNumber(data.serviceChargeRate, 0, 100) &&
+        isValidNumber(data.serviceChargeAmount, 0, 1000000000) &&
+        isValidNumber(data.taxRate, 0, 100) &&
+        isValidNumber(data.taxAmount, 0, 1000000000) &&
+        isValidNumber(data.total, 0, 1000000000) &&
+        isValidPaymentBreakdown(data.payment, data.total) &&
+        data.kitchenStatus is string &&
+        data.kitchenStatus in ['preparing', 'ready', 'completed'] &&
+        data.status is string &&
+        data.status in ['paid', 'void'] &&
+        (
+          data.status != 'paid' ||
+          (!('voidReason' in data) && !('voidedAt' in data))
+        ) &&
+        isValidOptionalString('voidReason', 1, 200) &&
+        (!('voidedAt' in data) || isValidDateString(data.voidedAt));
+    }
+
+    function isValidOrderUpdate() {
+      return resource.data.status == 'paid' &&
+        areImmutableFieldsUnchanged([
+          'id', 'invoiceNumber', 'createdAt', 'serverCreatedAt', 'orderType',
+          'tableNumber', 'customerName', 'cashierName', 'shiftId', 'items',
+          'subtotal', 'discountAmount', 'discountLabel', 'serviceChargeRate',
+          'serviceChargeAmount', 'taxRate', 'taxAmount', 'total', 'payment'
+        ]) &&
+        (
+          (
+            request.resource.data.status == 'paid' &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['kitchenStatus'])
+          ) ||
+          (
+            request.resource.data.status == 'void' &&
+            request.resource.data.kitchenStatus == 'completed' &&
+            'voidReason' in request.resource.data &&
+            'voidedAt' in request.resource.data &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'status', 'kitchenStatus', 'voidReason', 'voidedAt'
+            ])
+          )
+        );
+    }
+
+    function isValidShift(data, shiftId) {
+      return hasRequiredFields([
+          'id', 'openedAt', 'serverOpenedAt', 'cashierName',
+          'openingCash', 'movements', 'status'
+        ]) &&
+        hasOnlyAllowedFields([
+          'id', 'openedAt', 'serverOpenedAt', 'closedAt', 'cashierName',
+          'openingCash', 'closingCashActual', 'movements', 'status'
+        ]) &&
+        isValidString(data.id, 1, 64) &&
+        data.id == shiftId &&
+        isValidDateString(data.openedAt) &&
+        data.serverOpenedAt is timestamp &&
+        isValidString(data.cashierName, 0, 100) &&
+        isValidNumber(data.openingCash, 0, 1000000000) &&
+        isValidList(data.movements, 500) &&
+        (
+          data.movements.size() == 0 ||
+          (
+            isValidCashMovement(data.movements[0]) &&
+            isValidCashMovement(data.movements[data.movements.size() - 1])
+          )
+        ) &&
+        data.status is string &&
+        data.status in ['open', 'closed'] &&
+        (!('closedAt' in data) || isValidDateString(data.closedAt)) &&
+        (!('closingCashActual' in data) || isValidNumber(data.closingCashActual, 0, 1000000000));
+    }
+
+    function isValidShiftUpdate() {
+      return resource.data.status == 'open' &&
+        areImmutableFieldsUnchanged(['id', 'openedAt', 'serverOpenedAt', 'openingCash']) &&
+        (
+          (
+            request.resource.data.status == 'open' &&
+            !('closedAt' in request.resource.data) &&
+            !('closingCashActual' in request.resource.data) &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['cashierName', 'movements']) &&
+            (
+              !request.resource.data.diff(resource.data).affectedKeys().hasAny(['movements']) ||
+              request.resource.data.movements.size() == resource.data.movements.size() + 1
+            )
+          ) ||
+          (
+            request.resource.data.status == 'closed' &&
+            'closedAt' in request.resource.data &&
+            'closingCashActual' in request.resource.data &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'closedAt', 'closingCashActual', 'status'
+            ])
+          )
+        );
+    }
+
+    // ===============================================================
+    // Collection Rules: Strictly Owner-Isolated (/stores/{userId})
+    // ===============================================================
+
+    match /stores/{userId} {
+      allow read: if isOwner(userId);
+      allow create: if isOwner(userId) &&
+        ownerUidUnchanged(userId) &&
+        isValidStore(request.resource.data, userId) &&
+        request.resource.data.createdAt == request.time;
+      allow update: if isOwner(userId) &&
+        ownerUidNotModified() &&
+        isValidStore(request.resource.data, userId) &&
+        areImmutableFieldsUnchanged(['ownerUid', 'createdAt']);
+      allow delete: if false;
+
+      // Page: Laporan & Pengaturan (Singleton Settings)
+      match /laporan_settings/config {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+          isValidStoreSettings(request.resource.data);
+        allow update: if isOwner(userId) &&
+          isValidStoreSettings(request.resource.data);
+        allow delete: if false;
+      }
+
+      // Page: Menu & Stok — Categories
+      match /menu_categories/{categoryId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+          isValidCategory(request.resource.data, categoryId) &&
+          request.resource.data.createdAt == request.time;
+        allow update: if isOwner(userId) &&
+          isValidCategory(request.resource.data, categoryId) &&
+          areImmutableFieldsUnchanged(['id', 'createdAt']);
+        allow delete: if isOwner(userId);
+      }
+
+      // Page: Menu & Stok — Modifier Groups
+      match /menu_modifiers/{groupId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+          isValidModifierGroup(request.resource.data, groupId);
+        allow update: if isOwner(userId) &&
+          isValidModifierGroup(request.resource.data, groupId) &&
+          areImmutableFieldsUnchanged(['id']);
+        allow delete: if false;
+      }
+
+      // Page: Menu & Stok — Products
+      match /menu_products/{productId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+          isValidProduct(request.resource.data, productId) &&
+          request.resource.data.createdAt == request.time;
+        allow update: if isOwner(userId) &&
+          isValidProduct(request.resource.data, productId) &&
+          areImmutableFieldsUnchanged(['id', 'createdAt']);
+        allow delete: if isOwner(userId);
+      }
+
+      // Page: Kasir — Held Orders
+      match /kasir_holds/{holdId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+          isValidHeldOrder(request.resource.data, holdId) &&
+          request.resource.data.serverCreatedAt == request.time;
+        allow update: if false;
+        allow delete: if isOwner(userId);
+      }
+
+      // Page: Pesanan — Completed & Voided Transactions
+      match /pesanan_orders/{orderId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+          isValidOrder(request.resource.data, orderId) &&
+          request.resource.data.serverCreatedAt == request.time;
+        allow update: if isOwner(userId) &&
+          isValidOrder(request.resource.data, orderId) &&
+          isValidOrderUpdate();
+        allow delete: if isOwner(userId);
+      }
+
+      // Page: Laporan & Shift — Cash Drawer Shifts
+      match /laporan_shifts/{shiftId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+          isValidShift(request.resource.data, shiftId) &&
+          request.resource.data.status == 'open' &&
+          request.resource.data.movements.size() == 0 &&
+          !('closedAt' in request.resource.data) &&
+          !('closingCashActual' in request.resource.data) &&
+          request.resource.data.serverOpenedAt == request.time;
+        allow update: if isOwner(userId) &&
+          isValidShift(request.resource.data, shiftId) &&
+          isValidShiftUpdate();
+        allow delete: if isOwner(userId);
+      }
+    }
+
+    // Default deny for any unmatched path
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
