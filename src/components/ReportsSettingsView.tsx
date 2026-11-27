@@ -322,7 +322,8 @@ export function ReportsSettingsView({
               </h3>
               <span className="text-[11.5px] text-[#8A8A84]">Omzet per jam</span>
             </div>
-            <div className="h-36 flex items-end gap-1.5 pt-4">
+            <div className="overflow-x-auto pb-1">
+              <div className="h-36 min-w-[420px] sm:min-w-0 flex items-end gap-1.5 pt-4">
               {metrics.hourBuckets.map((b) => {
                 const heightPct = Math.round((b.total / metrics.maxHourly) * 100)
                 return (
@@ -347,6 +348,7 @@ export function ReportsSettingsView({
                   </div>
                 )
               })}
+              </div>
             </div>
           </div>
         </div>
@@ -696,7 +698,7 @@ export function ReportsSettingsView({
               Seluruh data tersimpan langsung di Cloud Firestore (<code className="font-mono text-[11px] bg-[#F2F2EF] px-1.5 py-0.5 rounded">stores/{'{uid}'}</code>) dengan subcollection terpisah per halaman: <code className="font-mono text-[11px] bg-[#F2F2EF] px-1 rounded">kasir_holds</code>, <code className="font-mono text-[11px] bg-[#F2F2EF] px-1 rounded">pesanan_orders</code>, <code className="font-mono text-[11px] bg-[#F2F2EF] px-1 rounded">menu_products</code>, dan <code className="font-mono text-[11px] bg-[#F2F2EF] px-1 rounded">laporan_shifts</code>.
             </p>
 
-            <div className="grid grid-cols-2 gap-2.5 pt-1">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
               <button
                 type="button"
                 onClick={handleBackupJson}

@@ -8,7 +8,7 @@ interface ShiftDrawerModalProps {
   transactions: Transaction[]
   onClose: () => void
   onAddMovement: (type: 'in' | 'out', amount: number, reason: string) => void
-  onCloseShift: (actualCash: number, nextOpeningCash: number) => void
+  onCloseShift: () => Promise<void> | void
 }
 
 export function ShiftDrawerModal({
@@ -24,7 +24,8 @@ export function ShiftDrawerModal({
 
   const [showCloseForm, setShowCloseForm] = useState(false)
   const [actualCashStr, setActualCashStr] = useState('')
-  const [nextOpeningStr, setNextOpeningStr] = useState('500000')
+  const [closing, setClosing] = useState(false)
+  const [closeError, setCloseError] = useState('')
 
   const shiftPaidTxs = transactions.filter(
     (t) => t.shiftId === shift.id && t.status === 'paid'
@@ -60,13 +61,19 @@ export function ShiftDrawerModal({
     setMovReason('')
   }
 
-  const handleCloseShift = (e: React.FormEvent) => {
+  const handleCloseShift = async (e: React.FormEvent) => {
     e.preventDefault()
-    const actual = Number(actualCashStr.replace(/\D/g, '')) || 0
-    const nextOpen = Number(nextOpeningStr.replace(/\D/g, '')) || 0
-    onCloseShift(actual, nextOpen)
-    setShowCloseForm(false)
-    onClose()
+    if (closing) return
+    setCloseError('')
+    setClosing(true)
+    try {
+      await onCloseShift()
+      setShowCloseForm(false)
+      onClose()
+    } catch {
+      setCloseError('Gagal menutup shift & mereset data. Periksa koneksi internet Anda.')
+      setClosing(false)
+    }
   }
 
   return (
@@ -78,14 +85,16 @@ export function ShiftDrawerModal({
         onClick={(e) => e.stopPropagation()}
         className="w-full max-w-lg bg-white border border-[#E4E4E0] rounded-[18px] shadow-2xl overflow-hidden flex flex-col max-h-[90vh]"
       >
-        <div className="px-5 py-4 border-b border-[#EFECE8] bg-[#FAFAF8] flex items-center justify-between">
-          <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-[10px] bg-[#F2F2EF] flex items-center justify-center text-[#111111]">
+        <div className="px-4 sm:px-5 py-3.5 sm:py-4 border-b border-[#EFECE8] bg-[#FAFAF8] flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-9 h-9 rounded-[10px] bg-[#F2F2EF] flex items-center justify-center text-[#111111] shrink-0">
               <Wallet className="w-4 h-4" />
             </div>
-            <div>
-              <h2 className="text-[15.5px] font-bold text-[#111111]">Laci Kas & Shift Aktif</h2>
-              <p className="text-[11.5px] text-[#787872]">
+            <div className="min-w-0">
+              <h2 className="text-[15.5px] font-bold text-[#111111] truncate">
+                Laci Kas & Shift Aktif
+              </h2>
+              <p className="text-[11.5px] text-[#787872] truncate">
                 Mulai {formatDateTime(shift.openedAt)}
                 {shift.cashierName ? ` · ${shift.cashierName}` : ''}
               </p>
@@ -94,13 +103,13 @@ export function ShiftDrawerModal({
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-full text-[#787872] hover:text-[#111111] hover:bg-[#F1F1EE] cursor-pointer"
+            className="p-1.5 rounded-full text-[#787872] hover:text-[#111111] hover:bg-[#F1F1EE] cursor-pointer shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <div className="p-5 overflow-y-auto space-y-5">
+        <div className="p-4 sm:p-5 overflow-y-auto space-y-5">
           <div className="p-4 rounded-[12px] border border-[#E8E8E4] bg-[#FAFAF8] space-y-2.5">
             <div className="flex justify-between text-[13px]">
               <span className="text-[#64645F]">Modal Awal Laci</span>
@@ -237,6 +246,9 @@ export function ShiftDrawerModal({
               <div className="text-[13.5px] font-bold text-[#111111]">
                 Rekap & Tutup Shift Saat Ini
               </div>
+              <div className="p-3 rounded-[9px] bg-[#FEF2F2] border border-[#FECACA] text-[12px] leading-relaxed text-[#991B1B]">
+                Menutup shift akan mereset data riwayat pesanan, antrean, pesanan ditahan, dan laporan kas kembali ke <strong>0%</strong> (menu &amp; pengaturan tetap tersimpan), lalu mengeluarkan akun secara otomatis.
+              </div>
               <div>
                 <label className="block text-[12px] font-semibold text-[#52524E] mb-1">
                   Hitung Uang Fisik di Laci (Rp)
@@ -244,38 +256,36 @@ export function ShiftDrawerModal({
                 <input
                   type="text"
                   inputMode="numeric"
-                  value={actualCashStr ? formatNumber(Number(actualCashStr)) : ''}
+                  value={actualCashStr !== '' ? formatNumber(Number(actualCashStr)) : ''}
                   onChange={(e) => setActualCashStr(e.target.value.replace(/\D/g, ''))}
                   placeholder={String(expectedDrawerCash)}
                   required
                   className="w-full px-3.5 py-2.5 rounded-[9px] border border-[#E4E4E0] bg-white text-[16px] font-bold tabular-nums focus:outline-none focus:border-[#111111]"
                 />
               </div>
-              <div>
-                <label className="block text-[12px] font-semibold text-[#52524E] mb-1">
-                  Modal Awal Shift Baru (Rp)
-                </label>
-                <input
-                  type="text"
-                  inputMode="numeric"
-                  value={nextOpeningStr ? formatNumber(Number(nextOpeningStr)) : ''}
-                  onChange={(e) => setNextOpeningStr(e.target.value.replace(/\D/g, ''))}
-                  className="w-full px-3.5 py-2.5 rounded-[9px] border border-[#E4E4E0] bg-white text-[13.5px] font-semibold tabular-nums focus:outline-none focus:border-[#111111]"
-                />
-              </div>
-              <div className="flex justify-end gap-2 pt-2">
+              {closeError && (
+                <div className="p-2.5 rounded-[8px] bg-[#FEF2F2] border border-[#FECACA] text-[12px] font-medium text-[#DC2626]">
+                  {closeError}
+                </div>
+              )}
+              <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 pt-2">
                 <button
                   type="button"
-                  onClick={() => setShowCloseForm(false)}
-                  className="px-3.5 py-2 rounded-[9px] border border-[#E4E4E0] bg-white text-[12.5px] font-semibold text-[#52524E] cursor-pointer"
+                  disabled={closing}
+                  onClick={() => {
+                    setShowCloseForm(false)
+                    setCloseError('')
+                  }}
+                  className="px-3.5 py-2 rounded-[9px] border border-[#E4E4E0] bg-white text-[12.5px] font-semibold text-[#52524E] cursor-pointer disabled:opacity-50"
                 >
                   Batal
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 rounded-[9px] bg-[#D94625] hover:bg-[#C23B1D] text-white text-[12.5px] font-bold cursor-pointer"
+                  disabled={closing}
+                  className="px-4 py-2 rounded-[9px] bg-[#D94625] hover:bg-[#C23B1D] text-white text-[12.5px] font-bold cursor-pointer disabled:opacity-50"
                 >
-                  Tutup Shift & Buka Shift Baru
+                  {closing ? 'Menutup Shift...' : 'Tutup Shift'}
                 </button>
               </div>
             </form>
@@ -283,11 +293,12 @@ export function ShiftDrawerModal({
         </div>
 
         {!showCloseForm && (
-          <div className="px-5 py-3.5 border-t border-[#EFECE8] bg-[#FAFAF8] flex items-center justify-between">
+          <div className="px-4 sm:px-5 py-3.5 border-t border-[#EFECE8] bg-[#FAFAF8] flex items-center justify-between gap-2">
             <button
               type="button"
               onClick={() => {
                 setActualCashStr(String(expectedDrawerCash))
+                setCloseError('')
                 setShowCloseForm(true)
               }}
               className="px-3.5 py-2 rounded-[9px] border border-[#E4E4E0] bg-white hover:border-[#111111] text-[12.5px] font-semibold text-[#111111] flex items-center gap-1.5 cursor-pointer"

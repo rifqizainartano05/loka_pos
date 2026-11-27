@@ -678,59 +678,33 @@ export function usePosStore(user: User | null) {
     [user, activeShift, settings.cashierName]
   )
 
-  const closeShiftAndOpenNew = useCallback(
-    async (closingCashActual: number, nextOpeningCash: number, nextCashierName?: string) => {
-      if (!user) return
-      const uid = user.uid
-      const cashier = nextCashierName?.trim() ?? settings.cashierName.trim()
-      const newShiftId = `shift-${Date.now()}`
+  const deleteUserTransactions = useCallback(async (uid: string) => {
+    const [ordersSnap, holdsSnap, shiftsSnap] = await Promise.all([
+      getDocs(collection(firestoreDb, 'stores', uid, 'pesanan_orders')),
+      getDocs(collection(firestoreDb, 'stores', uid, 'kasir_holds')),
+      getDocs(collection(firestoreDb, 'stores', uid, 'laporan_shifts')),
+    ])
 
+    const refs = [...ordersSnap.docs, ...holdsSnap.docs, ...shiftsSnap.docs].map((d) => d.ref)
+    for (let i = 0; i < refs.length; i += 450) {
       const batch = writeBatch(firestoreDb)
-      if (activeShift.id !== 'shift-pending') {
-        batch.update(doc(firestoreDb, 'stores', uid, 'laporan_shifts', activeShift.id), {
-          closedAt: new Date().toISOString(),
-          closingCashActual: Math.round(closingCashActual),
-          status: 'closed',
-        })
-      }
-
-      batch.set(doc(firestoreDb, 'stores', uid, 'laporan_shifts', newShiftId), {
-        id: newShiftId,
-        openedAt: new Date().toISOString(),
-        serverOpenedAt: serverTimestamp(),
-        cashierName: cashier,
-        openingCash: Math.round(nextOpeningCash),
-        movements: [],
-        status: 'open',
-      })
-
-      batch.set(
-        doc(firestoreDb, 'stores', uid, 'laporan_settings', 'config'),
-        stripUndefined({
-          ...settings,
-          cashierName: cashier,
-          updatedAt: serverTimestamp(),
-        })
-      )
-
+      refs.slice(i, i + 450).forEach((ref) => batch.delete(ref))
       await batch.commit()
-    },
-    [user, activeShift.id, settings]
-  )
+    }
+  }, [])
+
+  const closeShiftAndReset = useCallback(async () => {
+    if (!user) return
+    await deleteUserTransactions(user.uid)
+  }, [user, deleteUserTransactions])
 
   const clearTransactionsOnly = useCallback(async () => {
     if (!user) return
     const uid = user.uid
-    const ordersSnap = await getDocs(collection(firestoreDb, 'stores', uid, 'pesanan_orders'))
-    const holdsSnap = await getDocs(collection(firestoreDb, 'stores', uid, 'kasir_holds'))
-    const shiftsSnap = await getDocs(collection(firestoreDb, 'stores', uid, 'laporan_shifts'))
-
-    const batch = writeBatch(firestoreDb)
-    ordersSnap.forEach((d) => batch.delete(d.ref))
-    holdsSnap.forEach((d) => batch.delete(d.ref))
-    shiftsSnap.forEach((d) => batch.delete(d.ref))
+    await deleteUserTransactions(uid)
 
     const freshShiftId = `shift-${Date.now()}`
+    const batch = writeBatch(firestoreDb)
     batch.set(doc(firestoreDb, 'stores', uid, 'laporan_shifts', freshShiftId), {
       id: freshShiftId,
       openedAt: new Date().toISOString(),
@@ -742,7 +716,7 @@ export function usePosStore(user: User | null) {
     })
 
     await batch.commit()
-  }, [user, settings.cashierName])
+  }, [user, settings.cashierName, deleteUserTransactions])
 
   const importDatabase = useCallback(
     async (nextDb: PosDatabase) => {
@@ -821,7 +795,7 @@ export function usePosStore(user: User | null) {
     deleteCategory,
     updateSettings,
     addCashMovement,
-    closeShiftAndOpenNew,
+    closeShiftAndReset,
     clearTransactionsOnly,
     importDatabase,
   }

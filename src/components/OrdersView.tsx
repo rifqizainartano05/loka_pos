@@ -146,7 +146,7 @@ function RailCurtainOrderCard({
       } as React.CSSProperties)
 
   return (
-    <div className="w-[310px] sm:w-[336px] shrink-0 snap-start flex flex-col items-center">
+    <div className="w-[min(85vw,336px)] sm:w-[336px] shrink-0 snap-start flex flex-col items-center">
       {/* Rail Hanger Clip */}
       <div
         className={`relative z-10 w-16 h-3 rounded-t-[6px] bg-[#111111] flex items-center justify-center shadow-xs transition-all duration-300 ${
@@ -386,15 +386,15 @@ export function OrdersView({
         )}
 
         {subTab === 'history' && (
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="relative">
+          <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+            <div className="relative flex-1 sm:flex-initial min-w-0">
               <Search className="w-3.5 h-3.5 text-[#8A8A84] absolute left-3 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Cari no. struk, tamu, menu..."
-                className="pl-8 pr-3 py-2 rounded-[9px] border border-[#E4E4E0] bg-[#F7F7F5] text-[12.5px] w-56 focus:outline-none focus:bg-white focus:border-[#111111]"
+                className="pl-8 pr-3 py-2 rounded-[9px] border border-[#E4E4E0] bg-[#F7F7F5] text-[12.5px] w-full sm:w-56 focus:outline-none focus:bg-white focus:border-[#111111]"
               />
             </div>
             <div className="relative">

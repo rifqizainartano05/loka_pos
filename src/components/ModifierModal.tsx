@@ -160,7 +160,7 @@ export function ModifierModal({
                       : 'Opsional'}
                 </span>
               </div>
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 {group.options.map((opt) => {
                   const active = isSelected(group.id, opt.id)
                   return (

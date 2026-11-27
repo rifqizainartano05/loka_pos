@@ -261,7 +261,7 @@ export function ReceiptModal({
           </div>
         </div>
 
-        <div className="no-print px-5 py-3.5 border-t border-[#EFECE8] bg-[#FAFAF8] flex items-center justify-between gap-2">
+        <div className="no-print px-4 sm:px-5 py-3.5 border-t border-[#EFECE8] bg-[#FAFAF8] flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <button
               type="button"

@@ -154,15 +154,15 @@ export function CatalogView({
   return (
     <div className="flex-1 min-h-0 flex flex-col overflow-hidden bg-[#F5F5F3]">
       <div className="px-4 sm:px-6 py-3.5 bg-white border-b border-[#E8E8E4] flex flex-wrap items-center justify-between gap-3 shrink-0">
-        <div className="flex flex-wrap items-center gap-2.5">
-          <div className="relative">
+        <div className="flex flex-wrap items-center gap-2.5 w-full sm:w-auto">
+          <div className="relative flex-1 sm:flex-initial min-w-0">
             <Search className="w-3.5 h-3.5 text-[#8A8A84] absolute left-3 top-1/2 -translate-y-1/2" />
             <input
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Cari menu atau SKU..."
-              className="pl-8 pr-3 py-2 rounded-[9px] border border-[#E4E4E0] bg-[#F7F7F5] text-[12.5px] w-56 focus:outline-none focus:bg-white focus:border-[#111111]"
+              className="pl-8 pr-3 py-2 rounded-[9px] border border-[#E4E4E0] bg-[#F7F7F5] text-[12.5px] w-full sm:w-56 focus:outline-none focus:bg-white focus:border-[#111111]"
             />
           </div>
           <div className="relative">
@@ -405,7 +405,7 @@ export function CatalogView({
                 </div>
               </div>
 
-              <div className="grid grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
                   <label className="block text-[12px] font-bold text-[#52524E] mb-1">
                     Kategori
@@ -565,7 +565,7 @@ export function CatalogView({
                 />
 
                 {editingProduct.trackStock && (
-                  <div className="grid grid-cols-2 gap-3 pt-2 border-t border-[#E8E8E4]">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-[#E8E8E4]">
                     <div>
                       <label className="block text-[11.5px] font-semibold text-[#64645F] mb-1">
                         Stok Saat Ini
@@ -611,7 +611,7 @@ export function CatalogView({
                 <label className="block text-[12px] font-bold text-[#52524E] mb-2">
                   Opsi Varian / Modifier yang Berlaku
                 </label>
-                <div className="grid grid-cols-2 gap-2">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   {modifierGroups.map((mg) => {
                     const checked = editingProduct.modifierGroupIds.includes(mg.id)
                     return (
@@ -683,22 +683,22 @@ export function CatalogView({
             </div>
             <div className="p-5 space-y-4">
               <form onSubmit={handleCreateCategory} className="space-y-3">
-                <div className="flex gap-2">
+                <div className="flex flex-col sm:flex-row gap-2">
                   <input
                     type="text"
                     value={newCatName}
                     onChange={(e) => setNewCatName(e.target.value)}
                     placeholder="Nama kategori baru..."
-                    className="flex-1 px-3.5 py-2 rounded-[9px] border border-[#E4E4E0] bg-[#F7F7F5] text-[13px] focus:outline-none focus:bg-white focus:border-[#111111]"
+                    className="flex-1 min-w-0 px-3.5 py-2 rounded-[9px] border border-[#E4E4E0] bg-[#F7F7F5] text-[13px] focus:outline-none focus:bg-white focus:border-[#111111]"
                   />
                   <button
                     type="submit"
-                    className="px-4 py-2 rounded-[9px] bg-[#111111] text-white text-[12.5px] font-bold cursor-pointer"
+                    className="px-4 py-2 rounded-[9px] bg-[#111111] text-white text-[12.5px] font-bold cursor-pointer shrink-0"
                   >
                     Tambah
                   </button>
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <span className="text-[12px] font-medium text-[#64645F]">Warna penanda:</span>
                   {ACCENT_CHOICES.map((c) => (
                     <button

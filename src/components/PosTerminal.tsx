@@ -7,6 +7,7 @@ import {
   Pause,
   Plus,
   Search,
+  ShoppingBag,
   SlidersHorizontal,
   Tag,
   Trash2,
@@ -93,6 +94,7 @@ export function PosTerminal({
     cartItem?: CartItem
   } | null>(null)
   const [showDiscountModal, setShowDiscountModal] = useState(false)
+  const [mobileCartOpen, setMobileCartOpen] = useState(false)
   const searchInputRef = useRef<HTMLInputElement>(null)
 
   const categoryMap = useMemo(() => {
@@ -234,7 +236,7 @@ export function PosTerminal({
         </div>
 
         {/* Product Cards Grid */}
-        <div className="flex-1 overflow-y-auto p-4 sm:p-6">
+        <div className="flex-1 overflow-y-auto p-3.5 sm:p-5 lg:p-6 pb-24 lg:pb-6">
           {filteredProducts.length === 0 ? (
             <div className="h-full flex flex-col items-center justify-center text-center py-14 text-[#8A8A84]">
               <div className="w-12 h-12 rounded-2xl bg-white border border-[#EAEAE6] flex items-center justify-center mb-3 shadow-xs">
@@ -266,7 +268,7 @@ export function PosTerminal({
               )}
             </div>
           ) : (
-            <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 gap-3.5">
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-3 xl:grid-cols-4 gap-2.5 sm:gap-3.5">
               {filteredProducts.map((product) => {
                 const cat = categoryMap.get(product.categoryId)
                 const isSoldOut =
@@ -399,10 +401,79 @@ export function PosTerminal({
         </div>
       </section>
 
+      {/* Mobile / Tablet Bottom Cart Bar (< lg) */}
+      <div className="lg:hidden fixed inset-x-0 bottom-0 z-30 bg-white/95 backdrop-blur-md border-t border-[#E4E4E0] px-3 sm:px-5 py-2.5 shadow-[0_-6px_20px_rgba(0,0,0,0.06)] flex items-center justify-between gap-2.5">
+        <button
+          type="button"
+          onClick={() => setMobileCartOpen(true)}
+          className="flex-1 min-w-0 flex items-center gap-2.5 px-3 py-2 rounded-[11px] bg-[#F5F5F3] hover:bg-[#ECECE8] border border-[#E4E4E0] text-left cursor-pointer transition-colors"
+        >
+          <span className="relative w-8 h-8 rounded-[9px] bg-[#111111] text-white flex items-center justify-center shrink-0">
+            <ShoppingBag className="w-4 h-4" />
+            {totals.totalItems > 0 && (
+              <span className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-[#D94625] text-white text-[10px] font-bold tabular-nums flex items-center justify-center ring-2 ring-white">
+                {totals.totalItems}
+              </span>
+            )}
+          </span>
+          <div className="min-w-0 leading-tight">
+            <div className="text-[11px] font-semibold text-[#787872] truncate">
+              {totals.totalItems > 0
+                ? `${totals.totalItems} item · Lihat pesanan`
+                : 'Belum ada pesanan'}
+            </div>
+            <div className="text-[14.5px] font-extrabold text-[#111111] tabular-nums">
+              {formatIDR(totals.total)}
+            </div>
+          </div>
+        </button>
+
+        <button
+          type="button"
+          disabled={cart.length === 0}
+          onClick={onOpenCheckout}
+          className="px-4 sm:px-5 py-2.5 rounded-[11px] bg-[#D94625] hover:bg-[#C23B1D] disabled:bg-[#E4E4E0] disabled:text-[#989892] disabled:cursor-not-allowed text-white font-bold text-[13.5px] flex items-center gap-1.5 shrink-0 cursor-pointer transition-all shadow-[0_2px_8px_rgba(217,70,37,0.22)] disabled:shadow-none"
+        >
+          <span>Bayar</span>
+          <ArrowRight className="w-4 h-4" />
+        </button>
+      </div>
+
+      {mobileCartOpen && (
+        <div
+          className="lg:hidden fixed inset-0 z-40 bg-black/40 backdrop-blur-[2px]"
+          onClick={() => setMobileCartOpen(false)}
+        />
+      )}
+
       {/* RIGHT PANE: Modern Order Ticket */}
-      <aside className="w-full lg:w-[400px] xl:w-[430px] shrink-0 bg-white border-t lg:border-t-0 lg:border-l border-[#E8E8E4] flex flex-col min-h-0 max-h-[54vh] lg:max-h-none">
+      <aside
+        className={`${
+          mobileCartOpen
+            ? 'fixed inset-x-0 bottom-0 top-[10%] z-40 rounded-t-[20px] shadow-2xl flex'
+            : 'hidden'
+        } lg:static lg:z-auto lg:rounded-none lg:shadow-none lg:flex w-full lg:w-[400px] xl:w-[430px] shrink-0 bg-white lg:border-l border-[#E8E8E4] flex-col min-h-0`}
+      >
+        {/* Mobile Drawer Header */}
+        <div className="lg:hidden px-4 py-3 border-b border-[#EFECE8] flex items-center justify-between bg-[#FAFAF8] rounded-t-[20px] shrink-0">
+          <div className="flex items-center gap-2">
+            <ShoppingBag className="w-4 h-4 text-[#D94625]" />
+            <span className="text-[14px] font-bold text-[#111111]">
+              Rincian Pesanan ({totals.totalItems})
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setMobileCartOpen(false)}
+            className="px-2.5 py-1 rounded-[8px] border border-[#E4E4E0] bg-white text-[12px] font-semibold text-[#52524E] hover:text-[#111111] flex items-center gap-1 cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+            Tutup
+          </button>
+        </div>
+
         {/* Order Mode & Guest Details */}
-        <div className="px-5 py-4 border-b border-[#EFECE8] space-y-3 shrink-0">
+        <div className="px-4 sm:px-5 py-3.5 sm:py-4 border-b border-[#EFECE8] space-y-3 shrink-0">
           <div className="grid grid-cols-3 gap-1 p-1 rounded-[10px] bg-[#F2F2EF]">
             {[
               { id: 'dine_in' as const, label: 'Dine-in' },
@@ -655,7 +726,10 @@ export function PosTerminal({
           <button
             type="button"
             disabled={cart.length === 0}
-            onClick={onOpenCheckout}
+            onClick={() => {
+              setMobileCartOpen(false)
+              onOpenCheckout()
+            }}
             className="w-full py-3.5 px-4 rounded-[12px] bg-[#D94625] hover:bg-[#C23B1D] disabled:bg-[#E4E4E0] disabled:text-[#989892] disabled:cursor-not-allowed active:scale-[0.99] text-white font-bold text-[14.5px] flex items-center justify-between transition-all cursor-pointer shadow-[0_2px_8px_rgba(217,70,37,0.22)] disabled:shadow-none"
           >
             <span className="flex items-center gap-2">

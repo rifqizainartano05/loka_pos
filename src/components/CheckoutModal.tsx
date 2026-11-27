@@ -193,27 +193,27 @@ export function CheckoutModal({
         onClick={(e) => e.stopPropagation()}
         className="w-full max-w-xl bg-white border border-[#E4E4E0] rounded-[18px] shadow-2xl overflow-hidden flex flex-col max-h-[92vh]"
       >
-        <div className="px-6 py-4 border-b border-[#EFECE8] bg-[#FAFAF8] flex items-center justify-between gap-4">
-          <div>
-            <div className="text-[11.5px] font-semibold text-[#787872]">
+        <div className="px-4 sm:px-6 py-3.5 sm:py-4 border-b border-[#EFECE8] bg-[#FAFAF8] flex items-center justify-between gap-3">
+          <div className="min-w-0">
+            <div className="text-[11.5px] font-semibold text-[#787872] truncate">
               Pembayaran · {orderSummaryLabel}
             </div>
-            <div className="text-[24px] font-extrabold tracking-[-0.02em] text-[#111111] tabular-nums">
+            <div className="text-[21px] sm:text-[24px] font-extrabold tracking-[-0.02em] text-[#111111] tabular-nums">
               {formatIDR(total)}
             </div>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="p-2 rounded-full text-[#787872] hover:text-[#111111] hover:bg-[#F1F1EE] cursor-pointer transition-colors"
+            className="p-2 rounded-full text-[#787872] hover:text-[#111111] hover:bg-[#F1F1EE] cursor-pointer transition-colors shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
         {/* Payment Method Segmented Bar */}
-        <div className="px-6 pt-4">
-          <div className="grid grid-cols-4 gap-1 p-1 rounded-[11px] bg-[#F2F2EF]">
+        <div className="px-4 sm:px-6 pt-3.5 sm:pt-4">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-1 p-1 rounded-[11px] bg-[#F2F2EF]">
             {[
               { id: 'cash' as const, label: 'Tunai', icon: Banknote },
               { id: 'qris' as const, label: 'QRIS', icon: QrCode },
@@ -241,7 +241,7 @@ export function CheckoutModal({
           </div>
         </div>
 
-        <div className="p-6 overflow-y-auto space-y-4">
+        <div className="p-4 sm:p-6 overflow-y-auto space-y-4">
           {method === 'cash' && (
             <div className="grid grid-cols-1 sm:grid-cols-12 gap-5">
               <div className="sm:col-span-7 space-y-3.5">
@@ -582,7 +582,7 @@ export function CheckoutModal({
           )}
         </div>
 
-        <div className="px-6 py-4 border-t border-[#EFECE8] bg-[#FAFAF8] flex items-center justify-end gap-2.5">
+        <div className="px-4 sm:px-6 py-3.5 sm:py-4 border-t border-[#EFECE8] bg-[#FAFAF8] flex flex-wrap items-center justify-end gap-2">
           <button
             type="button"
             onClick={onClose}
@@ -593,10 +593,10 @@ export function CheckoutModal({
           <button
             type="submit"
             disabled={!canConfirm}
-            className="px-6 py-2.5 rounded-[10px] bg-[#0F7B47] hover:bg-[#0B6339] disabled:opacity-40 disabled:cursor-not-allowed active:scale-[0.99] text-white text-[13.5px] font-bold flex items-center gap-2 cursor-pointer transition-all shadow-[0_2px_8px_rgba(15,123,71,0.22)]"
+            className="flex-1 sm:flex-initial justify-center px-5 sm:px-6 py-2.5 rounded-[10px] bg-[#0F7B47] hover:bg-[#0B6339] disabled:opacity-40 disabled:cursor-not-allowed active:scale-[0.99] text-white text-[13.5px] font-bold flex items-center gap-2 cursor-pointer transition-all shadow-[0_2px_8px_rgba(15,123,71,0.22)]"
           >
-            <CheckCircle2 className="w-4 h-4" />
-            Konfirmasi & Cetak Struk
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
+            Konfirmasi &amp; Cetak Struk
           </button>
         </div>
       </form>

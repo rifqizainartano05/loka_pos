@@ -55,7 +55,7 @@ export function HeldOrdersModal({
               return (
                 <div
                   key={order.id}
-                  className="p-3.5 rounded-[12px] border border-[#E8E8E4] bg-white flex items-center justify-between gap-3 shadow-xs"
+                  className="p-3.5 rounded-[12px] border border-[#E8E8E4] bg-white flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs"
                 >
                   <div className="min-w-0">
                     <div className="flex items-center gap-2">

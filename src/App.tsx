@@ -78,7 +78,7 @@ export function App() {
     deleteCategory,
     updateSettings,
     addCashMovement,
-    closeShiftAndOpenNew,
+    closeShiftAndReset,
     clearTransactionsOnly,
     importDatabase,
   } = usePosStore(user)
@@ -349,7 +349,7 @@ export function App() {
 
   if (!authReady) {
     return (
-      <div className="h-screen w-screen bg-[#F5F5F3] flex flex-col items-center justify-center gap-3 text-[#111111]">
+      <div className="h-dvh w-full bg-[#F5F5F3] flex flex-col items-center justify-center gap-3 text-[#111111]">
         <img
           src="/images/loka-logo.jpg"
           alt="Loka POS"
@@ -372,7 +372,7 @@ export function App() {
   const userLabel = user.email || user.phoneNumber || user.displayName || undefined
 
   return (
-    <div className="h-screen w-screen overflow-hidden flex flex-col bg-[#F5F5F3] text-[#111111]">
+    <div className="h-dvh w-full overflow-hidden flex flex-col bg-[#F5F5F3] text-[#111111]">
       <TopBar
         activeTab={activeTab}
         onSelectTab={setActiveTab}
@@ -508,15 +508,25 @@ export function App() {
           transactions={db.transactions}
           onClose={() => setShowShiftModal(false)}
           onAddMovement={(t, a, r) => void addCashMovement(t, a, r)}
-          onCloseShift={(actual, nextOpen) => {
-            void closeShiftAndOpenNew(actual, nextOpen)
-            notify('Shift ditutup dan shift baru telah dibuka.')
+          onCloseShift={async () => {
+            await closeShiftAndReset()
+            resetCartState()
+            setCompletedTx(null)
+            setShowCheckout(false)
+            setShowHeldModal(false)
+            setShowShiftModal(false)
+            setUndoRemovedTx(null)
+            await signOut(auth)
           }}
         />
       )}
 
       {toast && (
-        <div className="no-print fixed bottom-5 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-full bg-[#111111] text-white text-[12.5px] font-semibold shadow-xl flex items-center gap-3">
+        <div
+          className={`no-print fixed ${
+            activeTab === 'pos' ? 'bottom-20 lg:bottom-5' : 'bottom-5'
+          } left-1/2 -translate-x-1/2 z-50 max-w-[calc(100vw-1.5rem)] px-4 py-2.5 rounded-full bg-[#111111] text-white text-[12.5px] font-semibold shadow-xl flex items-center gap-3`}
+        >
           <span>{toast}</span>
           {undoRemovedTx && (
             <button
