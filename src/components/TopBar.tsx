@@ -3,7 +3,6 @@ import {
   BarChart3,
   BookOpen,
   ClipboardList,
-  Download,
   LogOut,
   PauseCircle,
   ReceiptText,
@@ -19,8 +18,6 @@ interface TopBarProps {
   ownerName?: string
   userLabel?: string
   isOnline: boolean
-  canInstall: boolean
-  onInstallApp: () => void
   activeOrdersCount: number
   heldOrdersCount: number
   onOpenHeldOrders: () => void
@@ -42,8 +39,6 @@ export function TopBar({
   ownerName,
   userLabel,
   isOnline,
-  canInstall,
-  onInstallApp,
   activeOrdersCount,
   heldOrdersCount,
   onOpenHeldOrders,
@@ -139,18 +134,6 @@ export function TopBar({
 
       {/* Right: Actions & Clock */}
       <div className="flex items-center gap-2 shrink-0">
-        {canInstall && (
-          <button
-            type="button"
-            onClick={onInstallApp}
-            title="Pasang Loka POS sebagai aplikasi"
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-[9px] bg-[#111111] hover:bg-[#27272A] text-white text-[12px] font-semibold transition-colors cursor-pointer"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Install App</span>
-          </button>
-        )}
-
         <button
           type="button"
           onClick={onOpenHeldOrders}

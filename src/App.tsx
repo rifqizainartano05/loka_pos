@@ -12,7 +12,6 @@ import { ReportsSettingsView } from './components/ReportsSettingsView'
 import { ShiftDrawerModal } from './components/ShiftDrawerModal'
 import { TopBar } from './components/TopBar'
 import { usePosStore } from './hooks/usePosStore'
-import { usePwa } from './hooks/usePwa'
 import { auth } from './lib/firebase'
 import type {
   ActiveTab,
@@ -38,7 +37,20 @@ function modifierSignature(modifiers: SelectedModifier[], note: string): string 
 export function App() {
   const [user, setUser] = useState<User | null>(null)
   const [authReady, setAuthReady] = useState(false)
-  const { canInstall, isOnline, needRefresh, promptInstall, applyUpdate } = usePwa()
+  const [isOnline, setIsOnline] = useState<boolean>(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine : true
+  )
+
+  useEffect(() => {
+    const onOnline = () => setIsOnline(true)
+    const onOffline = () => setIsOnline(false)
+    window.addEventListener('online', onOnline)
+    window.addEventListener('offline', onOffline)
+    return () => {
+      window.removeEventListener('online', onOnline)
+      window.removeEventListener('offline', onOffline)
+    }
+  }, [])
 
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (currentUser) => {
@@ -368,8 +380,6 @@ export function App() {
         ownerName={ownerName}
         userLabel={userLabel}
         isOnline={isOnline}
-        canInstall={canInstall}
-        onInstallApp={() => void promptInstall()}
         activeOrdersCount={activeOrdersCount}
         heldOrdersCount={db.heldOrders.length}
         onOpenHeldOrders={() => setShowHeldModal(true)}
@@ -503,19 +513,6 @@ export function App() {
             notify('Shift ditutup dan shift baru telah dibuka.')
           }}
         />
-      )}
-
-      {needRefresh && (
-        <div className="no-print fixed bottom-5 right-5 z-50 px-4 py-2.5 rounded-full bg-[#111111] text-white text-[12.5px] font-semibold shadow-xl flex items-center gap-3">
-          <span>Pembaruan aplikasi tersedia</span>
-          <button
-            type="button"
-            onClick={applyUpdate}
-            className="px-3 py-1 rounded-full bg-[#D94625] hover:bg-[#C23B1D] text-white text-[11.5px] font-bold cursor-pointer"
-          >
-            Muat Ulang
-          </button>
-        </div>
       )}
 
       {toast && (
