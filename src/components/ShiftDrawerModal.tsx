@@ -8,7 +8,7 @@ interface ShiftDrawerModalProps {
   transactions: Transaction[]
   onClose: () => void
   onAddMovement: (type: 'in' | 'out', amount: number, reason: string) => void
-  onCloseShift: (actualCash: number, nextOpeningCash: number, nextCashier?: string) => void
+  onCloseShift: (actualCash: number, nextOpeningCash: number) => void
 }
 
 export function ShiftDrawerModal({
@@ -25,7 +25,6 @@ export function ShiftDrawerModal({
   const [showCloseForm, setShowCloseForm] = useState(false)
   const [actualCashStr, setActualCashStr] = useState('')
   const [nextOpeningStr, setNextOpeningStr] = useState('500000')
-  const [nextCashier, setNextCashier] = useState(shift.cashierName)
 
   const shiftPaidTxs = transactions.filter(
     (t) => t.shiftId === shift.id && t.status === 'paid'
@@ -65,7 +64,7 @@ export function ShiftDrawerModal({
     e.preventDefault()
     const actual = Number(actualCashStr.replace(/\D/g, '')) || 0
     const nextOpen = Number(nextOpeningStr.replace(/\D/g, '')) || 0
-    onCloseShift(actual, nextOpen, nextCashier)
+    onCloseShift(actual, nextOpen)
     setShowCloseForm(false)
     onClose()
   }
@@ -252,30 +251,17 @@ export function ShiftDrawerModal({
                   className="w-full px-3.5 py-2.5 rounded-[9px] border border-[#E4E4E0] bg-white text-[16px] font-bold tabular-nums focus:outline-none focus:border-[#111111]"
                 />
               </div>
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-[12px] font-semibold text-[#52524E] mb-1">
-                    Kasir Shift Berikutnya
-                  </label>
-                  <input
-                    type="text"
-                    value={nextCashier}
-                    onChange={(e) => setNextCashier(e.target.value)}
-                    className="w-full px-3 py-2 rounded-[9px] border border-[#E4E4E0] bg-white text-[13px] focus:outline-none focus:border-[#111111]"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[12px] font-semibold text-[#52524E] mb-1">
-                    Modal Awal Shift Baru (Rp)
-                  </label>
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    value={nextOpeningStr ? formatNumber(Number(nextOpeningStr)) : ''}
-                    onChange={(e) => setNextOpeningStr(e.target.value.replace(/\D/g, ''))}
-                    className="w-full px-3 py-2 rounded-[9px] border border-[#E4E4E0] bg-white text-[13px] font-semibold tabular-nums focus:outline-none focus:border-[#111111]"
-                  />
-                </div>
+              <div>
+                <label className="block text-[12px] font-semibold text-[#52524E] mb-1">
+                  Modal Awal Shift Baru (Rp)
+                </label>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  value={nextOpeningStr ? formatNumber(Number(nextOpeningStr)) : ''}
+                  onChange={(e) => setNextOpeningStr(e.target.value.replace(/\D/g, ''))}
+                  className="w-full px-3.5 py-2.5 rounded-[9px] border border-[#E4E4E0] bg-white text-[13.5px] font-semibold tabular-nums focus:outline-none focus:border-[#111111]"
+                />
               </div>
               <div className="flex justify-end gap-2 pt-2">
                 <button

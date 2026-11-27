@@ -1,11 +1,13 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   BarChart3,
   BookOpen,
   ClipboardList,
   LogOut,
+  Mail,
   PauseCircle,
   ReceiptText,
+  User,
   Wallet,
   WifiOff,
 } from 'lucide-react'
@@ -46,11 +48,33 @@ export function TopBar({
   onSignOut,
 }: TopBarProps) {
   const [now, setNow] = useState(() => new Date())
+  const [profileOpen, setProfileOpen] = useState(false)
+  const profileMenuRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
     const timer = setInterval(() => setNow(new Date()), 15_000)
     return () => clearInterval(timer)
   }, [])
+
+  useEffect(() => {
+    if (!profileOpen) return
+    const handlePointerDown = (e: PointerEvent) => {
+      if (profileMenuRef.current && !profileMenuRef.current.contains(e.target as Node)) {
+        setProfileOpen(false)
+      }
+    }
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setProfileOpen(false)
+      }
+    }
+    document.addEventListener('pointerdown', handlePointerDown)
+    document.addEventListener('keydown', handleKeyDown)
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown)
+      document.removeEventListener('keydown', handleKeyDown)
+    }
+  }, [profileOpen])
 
   const formattedClock = now.toLocaleTimeString('id-ID', {
     hour: '2-digit',
@@ -164,18 +188,60 @@ export function TopBar({
             {formattedClock}
           </span>
           <span className="text-[10.5px] text-[#8A8A84]">
-            {userLabel ? `${formattedDate} · ${userLabel}` : formattedDate}
+            {formattedDate}
           </span>
         </div>
 
-        <button
-          type="button"
-          onClick={onSignOut}
-          title={userLabel ? `Keluar (${userLabel})` : 'Keluar akun'}
-          className="p-2 rounded-[9px] border border-[#E4E4E0] bg-white text-[#64645F] hover:text-[#DC2626] hover:border-[#FECACA] hover:bg-[#FEF2F2] transition-colors cursor-pointer"
-        >
-          <LogOut className="w-4 h-4 stroke-[1.8]" />
-        </button>
+        <div className="relative" ref={profileMenuRef}>
+          <button
+            type="button"
+            onClick={() => setProfileOpen((v) => !v)}
+            title="Profil akun"
+            aria-label="Menu profil"
+            aria-haspopup="menu"
+            aria-expanded={profileOpen}
+            className={`p-2 rounded-[9px] border transition-colors cursor-pointer ${
+              profileOpen
+                ? 'border-[#111111] bg-[#111111] text-white'
+                : 'border-[#E4E4E0] bg-white text-[#64645F] hover:text-[#111111] hover:border-[#C8C8C0] hover:bg-[#FAFAF8]'
+            }`}
+          >
+            <User className="w-4 h-4 stroke-[1.9]" />
+          </button>
+
+          {profileOpen && (
+            <div
+              role="menu"
+              className="absolute right-0 mt-2 w-64 rounded-[12px] border border-[#E4E4E0] bg-white shadow-[0_12px_32px_rgba(0,0,0,0.1)] overflow-hidden z-50"
+            >
+              <div className="px-3.5 py-3 bg-[#FAFAF8] border-b border-[#EFECE8]">
+                <div className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wider text-[#8A8A84]">
+                  <Mail className="w-3.5 h-3.5 text-[#64645F]" />
+                  <span>
+                    {userLabel?.startsWith('+') ? 'Nomor HP' : 'Email'}
+                  </span>
+                </div>
+                <p className="mt-1 text-[12.5px] font-semibold text-[#111111] truncate">
+                  {userLabel ?? 'Akun terhubung'}
+                </p>
+              </div>
+              <div className="p-1.5">
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setProfileOpen(false)
+                    onSignOut()
+                  }}
+                  className="w-full px-3 py-2 rounded-[8px] flex items-center gap-2 text-[12.5px] font-semibold text-[#DC2626] hover:bg-[#FEF2F2] transition-colors cursor-pointer text-left"
+                >
+                  <LogOut className="w-4 h-4 stroke-[1.8]" />
+                  <span>Keluar</span>
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
       </div>
     </header>
   )

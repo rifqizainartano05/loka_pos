@@ -508,8 +508,8 @@ export function App() {
           transactions={db.transactions}
           onClose={() => setShowShiftModal(false)}
           onAddMovement={(t, a, r) => void addCashMovement(t, a, r)}
-          onCloseShift={(actual, nextOpen, nextCashier) => {
-            void closeShiftAndOpenNew(actual, nextOpen, nextCashier)
+          onCloseShift={(actual, nextOpen) => {
+            void closeShiftAndOpenNew(actual, nextOpen)
             notify('Shift ditutup dan shift baru telah dibuka.')
           }}
         />
