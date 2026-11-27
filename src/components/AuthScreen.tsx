@@ -10,7 +10,7 @@ import {
   type ConfirmationResult,
 } from 'firebase/auth'
 import { AlertCircle, ArrowRight, CheckCircle2, Lock, Mail, Phone, User } from 'lucide-react'
-import { auth, googleProvider } from '../lib/firebase'
+import { auth, clearPendingOwnerName, googleProvider, setPendingOwnerName } from '../lib/firebase'
 
 function translateAuthError(err: unknown): string {
   const code =
@@ -95,14 +95,19 @@ export function AuthScreen() {
     setLoading(true)
     try {
       if (isRegister) {
+        const trimmedName = displayName.trim()
+        if (trimmedName) {
+          setPendingOwnerName(trimmedName)
+        }
         const cred = await createUserWithEmailAndPassword(auth, email.trim(), password)
-        if (displayName.trim()) {
-          await updateProfile(cred.user, { displayName: displayName.trim() })
+        if (trimmedName) {
+          await updateProfile(cred.user, { displayName: trimmedName })
         }
       } else {
         await signInWithEmailAndPassword(auth, email.trim(), password)
       }
     } catch (err) {
+      clearPendingOwnerName()
       setError(translateAuthError(err))
     } finally {
       setLoading(false)
@@ -121,6 +126,7 @@ export function AuthScreen() {
       await sendPasswordResetEmail(auth, email.trim())
       setNotice('Email reset kata sandi telah dikirim. Periksa kotak masuk Anda.')
     } catch (err) {
+      clearPendingOwnerName()
       setError(translateAuthError(err))
     } finally {
       setLoading(false)
@@ -134,6 +140,7 @@ export function AuthScreen() {
     try {
       await signInWithPopup(auth, googleProvider)
     } catch (err) {
+      clearPendingOwnerName()
       setError(translateAuthError(err))
     } finally {
       setLoading(false)
@@ -176,6 +183,7 @@ export function AuthScreen() {
     try {
       await confirmation.confirm(otpCode.trim())
     } catch (err) {
+      clearPendingOwnerName()
       setError(translateAuthError(err))
     } finally {
       setLoading(false)

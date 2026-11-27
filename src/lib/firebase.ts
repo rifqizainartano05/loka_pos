@@ -35,3 +35,17 @@ function createFirestore(): Firestore {
 }
 
 export const db = createFirestore()
+
+let pendingOwnerName = ''
+
+export function setPendingOwnerName(name: string) {
+  pendingOwnerName = name.trim()
+}
+
+export function getPendingOwnerName(): string {
+  return pendingOwnerName
+}
+
+export function clearPendingOwnerName() {
+  pendingOwnerName = ''
+}

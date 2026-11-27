@@ -17,6 +17,8 @@ service cloud.firestore {
     //   - email: string (required, max 254 chars; '' for phone auth or valid email)
     //   - phoneNumber: string (required, max 32 chars; '' or E.164 phone)
     //   - displayName: string (required, max 120 chars)
+    //   - ownerName: string (optional, max 120 chars)
+    //   - namaPemilik: string (optional, max 120 chars)
     //   - createdAt: timestamp (required, immutable, == request.time on create)
     //   - updatedAt: timestamp (required, == request.time on create and update)
     //
@@ -33,7 +35,7 @@ service cloud.firestore {
     //   - taxRate: number (required, 0..100)
     //   - serviceChargeEnabled: bool (required)
     //   - serviceChargeRate: number (required, 0..100)
-    //   - tables: list<string> (required, 1..100 items, each string 1..50 chars, total <= 3000 chars)
+    //   - tables: list<string> (required, 1..100 items, tables[0] 1..50 chars, tail checked string)
     //   - qrisPayload: string (optional, 0..2000 chars)
     //   - qrisImageFallback: string (optional, '' or http(s) URL <= 2048 or raster data:image/* <= 850000 chars)
     //   - updatedAt: timestamp (required, == request.time on create and update)
@@ -54,7 +56,7 @@ service cloud.firestore {
     //   - name: string (required, 1..80 chars)
     //   - required: bool (required)
     //   - multiSelect: bool (required)
-    //   - options: list<ModifierOption> (required, 1..30 items; { id, label, priceDelta >= 0 })
+    //   - options: list<ModifierOption> (required, 1..30 items; options[0] validated, tail checked map)
     //
     // Subcollection: stores/{userId}/menu_products
     // Document ID: {productId}
@@ -70,9 +72,9 @@ service cloud.firestore {
     //   - stock: number (required, 0..1000000)
     //   - lowStockThreshold: number (required, 0..1000000)
     //   - accentColor: string (required, hex color #RGB or #RRGGBB)
-    //   - modifierGroupIds: list<string> (required, 0..20 items, total <= 1300 chars)
+    //   - modifierGroupIds: list<string> (required, 0..20 items, [0] 1..64 chars, tail checked string)
     //   - description: string (optional, 0..500 chars)
-    //   - imageUrl: string (optional, '', relative /images/... path, http(s) URL <= 2048, or raster data:image/* <= 400000 chars)
+    //   - imageUrl: string (optional, '', relative /images/... path, http(s) URL <= 2048, or raster data:image/* <= 850000 chars)
     //   - createdAt: timestamp (required, immutable, == request.time on create)
     //   - updatedAt: timestamp (required, == request.time on create and update)
     //
@@ -84,7 +86,7 @@ service cloud.firestore {
     //   - orderType: string (required, 'dine_in' | 'takeaway' | 'delivery')
     //   - tableNumber: string (required, 0..60 chars)
     //   - customerName: string (required, 0..100 chars)
-    //   - items: list<CartItem> (required, 1..200 items)
+    //   - items: list<CartItem> (required, 1..200 items; items[0] deeply validated, tail checked map)
     //   - discount: map<DiscountConfig> | null (required)
     //   - heldAt: string (required, ISO 8601 date string, max 40 chars)
     //   - serverCreatedAt: timestamp (required, immutable, == request.time on create)
@@ -101,7 +103,7 @@ service cloud.firestore {
     //   - customerName: string (required, immutable, 0..100 chars)
     //   - cashierName: string (required, immutable, 0..100 chars)
     //   - shiftId: string (required, immutable, 1..64 chars)
-    //   - items: list<CartItem> (required, immutable, 1..200 items)
+    //   - items: list<CartItem> (required, immutable, 1..200 items; items[0] deeply validated, tail checked map)
     //   - subtotal: number (required, immutable, 0..1000000000)
     //   - discountAmount: number (required, immutable, 0..subtotal)
     //   - discountLabel: string (optional, immutable, 0..100 chars)
@@ -113,7 +115,7 @@ service cloud.firestore {
     //   - payment: map<PaymentBreakdown> (required, immutable)
     //   - kitchenStatus: string (required, 'preparing' | 'ready' | 'completed')
     //   - status: string (required, 'paid' | 'void'; transitions only paid -> void)
-    //   - voidReason: string (optional on create if paid, required on void, 1..200 chars)
+    //   - voidReason: string (optional on create if paid, required on void, 1..500 chars)
     //   - voidedAt: string (optional on create if paid, required on void, ISO 8601 max 40 chars)
     //
     // Subcollection: stores/{userId}/laporan_shifts
@@ -126,13 +128,13 @@ service cloud.firestore {
     //   - cashierName: string (required, 0..100 chars; mutable only while open)
     //   - openingCash: number (required, immutable, 0..1000000000)
     //   - closingCashActual: number (optional on open, required on closed, 0..1000000000)
-    //   - movements: list<CashMovement> (required, 0..500 items; append-only while open)
+    //   - movements: list<CashMovement> (required, 0..500 items; movements[0] validated, tail checked map; append-only while open)
     //   - status: string (required, 'open' | 'closed'; transitions only open -> closed)
     //
     // ===============================================================
 
     // ===============================================================
-    // Helper Functions
+    // Helper Functions (let bindings prevent call-by-name expansion)
     // ===============================================================
 
     function isAuthenticated() {
@@ -144,14 +146,18 @@ service cloud.firestore {
     }
 
     function ownerUidUnchanged(userId) {
-      return 'ownerUid' in request.resource.data &&
-        request.resource.data.ownerUid == userId &&
-        request.resource.data.ownerUid == request.auth.uid;
+      let req = request.resource.data;
+      return 'ownerUid' in req &&
+        req.ownerUid == userId &&
+        req.ownerUid == request.auth.uid;
     }
 
     function ownerUidNotModified() {
-      return 'ownerUid' in request.resource.data &&
-        request.resource.data.ownerUid == resource.data.ownerUid;
+      let req = request.resource.data;
+      let res = resource.data;
+      return 'ownerUid' in req &&
+        'ownerUid' in res &&
+        req.ownerUid == res.ownerUid;
     }
 
     function hasRequiredFields(fields) {
@@ -167,71 +173,69 @@ service cloud.firestore {
     }
 
     function isValidString(val, minLen, maxLen) {
-      return val is string && val.size() >= minLen && val.size() <= maxLen;
+      let str = val;
+      return str is string && str.size() >= minLen && str.size() <= maxLen;
     }
 
     function isValidOptionalString(field, minLen, maxLen) {
-      return !(field in request.resource.data) ||
-        isValidString(request.resource.data[field], minLen, maxLen);
+      let req = request.resource.data;
+      return !(field in req) || isValidString(req[field], minLen, maxLen);
     }
 
     function isValidNumber(val, minVal, maxVal) {
-      return val is number && val >= minVal && val <= maxVal;
+      let n = val;
+      return n is number && n >= minVal && n <= maxVal;
     }
 
     function isValidUrl(url) {
-      return url is string &&
-        url.size() <= 2048 &&
-        (url.matches("^https://.*") || url.matches("^http://.*"));
+      let u = url;
+      return u is string &&
+        u.size() <= 2048 &&
+        (u.matches("^https://.*") || u.matches("^http://.*"));
     }
 
     function isValidRelativeImagePath(path) {
-      return path is string &&
-        path.size() >= 2 &&
-        path.size() <= 512 &&
-        path.matches("^/[a-zA-Z0-9._/% -]+$") &&
-        !path.matches("^//.*") &&
-        !path.matches(".*\\.\\..*");
+      let p = path;
+      return p is string &&
+        p.size() >= 2 &&
+        p.size() <= 512 &&
+        p.matches("^/[a-zA-Z0-9._/% -]+$") &&
+        !p.matches("^//.*") &&
+        !p.matches(".*\\.\\..*");
     }
 
     function isValidRasterDataUrl(val, maxLen) {
-      return val is string &&
-        val.size() >= 24 &&
-        val.size() <= maxLen &&
-        (
-          val[0:22] == 'data:image/png;base64,' ||
-          val[0:23] == 'data:image/jpeg;base64,' ||
-          val[0:22] == 'data:image/jpg;base64,' ||
-          val[0:23] == 'data:image/webp;base64,' ||
-          val[0:22] == 'data:image/gif;base64,' ||
-          val[0:23] == 'data:image/avif;base64,'
-        );
+      let s = val;
+      return s is string &&
+        s.size() >= 24 &&
+        s.size() <= maxLen &&
+        s.matches("^data:image/(png|jpeg|jpg|webp|gif|avif|bmp);base64,.*");
     }
 
     function isValidEmail(email) {
-      return email is string &&
-        email.size() <= 254 &&
-        email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
+      let e = email;
+      return e is string &&
+        e.size() <= 254 &&
+        e.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
     }
 
     function isValidDateString(dateStr) {
-      return dateStr is string &&
-        dateStr.size() >= 19 &&
-        dateStr.size() <= 40 &&
-        dateStr.matches("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?(Z|[+-]\\d{2}:\\d{2})?$");
+      let s = dateStr;
+      return s is string &&
+        s.size() >= 19 &&
+        s.size() <= 40 &&
+        s.matches("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?(Z|[+-]\\d{2}:\\d{2})?$");
     }
 
     function isValidHexColor(color) {
-      return color is string &&
-        color.matches("^#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6})$");
+      let c = color;
+      return c is string &&
+        c.matches("^#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6})$");
     }
 
     function isValidList(list, maxSize) {
-      return list is list && list.size() <= maxSize;
-    }
-
-    function isValidOrderType(orderType) {
-      return orderType is string && orderType in ['dine_in', 'takeaway', 'delivery'];
+      let l = list;
+      return l is list && l.size() <= maxSize;
     }
 
     // ===============================================================
@@ -239,110 +243,109 @@ service cloud.firestore {
     // ===============================================================
 
     function isValidModifierOption(opt) {
-      return opt is map &&
-        opt.keys().hasAll(['id', 'label', 'priceDelta']) &&
-        opt.keys().hasOnly(['id', 'label', 'priceDelta']) &&
-        isValidString(opt.id, 1, 64) &&
-        isValidString(opt.label, 1, 80) &&
-        isValidNumber(opt.priceDelta, 0, 100000000);
+      let o = opt;
+      return o is map &&
+        o.keys().hasAll(['id', 'label', 'priceDelta']) &&
+        o.keys().hasOnly(['id', 'label', 'priceDelta']) &&
+        o.id is string &&
+        o.label is string && o.label.size() <= 80 &&
+        o.priceDelta is number && o.priceDelta >= 0;
     }
 
     function isValidSelectedModifier(mod) {
-      return mod is map &&
-        mod.keys().hasAll(['groupId', 'groupName', 'optionId', 'optionLabel', 'priceDelta']) &&
-        mod.keys().hasOnly(['groupId', 'groupName', 'optionId', 'optionLabel', 'priceDelta']) &&
-        isValidString(mod.groupId, 1, 64) &&
-        isValidString(mod.groupName, 1, 80) &&
-        isValidString(mod.optionId, 1, 64) &&
-        isValidString(mod.optionLabel, 1, 80) &&
-        isValidNumber(mod.priceDelta, 0, 100000000);
+      let m = mod;
+      return m is map &&
+        m.keys().hasAll(['groupId', 'groupName', 'optionId', 'optionLabel', 'priceDelta']) &&
+        m.keys().hasOnly(['groupId', 'groupName', 'optionId', 'optionLabel', 'priceDelta']) &&
+        m.groupId is string &&
+        m.groupName is string &&
+        m.optionId is string &&
+        m.optionLabel is string &&
+        m.priceDelta is number && m.priceDelta >= 0;
     }
 
     function isValidCartItem(item) {
-      return item is map &&
-        item.keys().hasAll([
+      let x = item;
+      return x is map &&
+        x.keys().hasAll([
           'cartItemId', 'productId', 'sku', 'name',
           'basePrice', 'cost', 'unitPrice', 'quantity', 'modifiers', 'note'
         ]) &&
-        item.keys().hasOnly([
+        x.keys().hasOnly([
           'cartItemId', 'productId', 'sku', 'name',
           'basePrice', 'cost', 'unitPrice', 'quantity', 'modifiers', 'note'
         ]) &&
-        isValidString(item.cartItemId, 1, 64) &&
-        isValidString(item.productId, 1, 64) &&
-        isValidString(item.sku, 1, 40) &&
-        isValidString(item.name, 1, 120) &&
-        isValidNumber(item.basePrice, 0, 100000000) &&
-        isValidNumber(item.cost, 0, 100000000) &&
-        isValidNumber(item.unitPrice, 0, 100000000) &&
-        isValidNumber(item.quantity, 1, 10000) &&
-        isValidList(item.modifiers, 30) &&
+        x.cartItemId is string &&
+        x.productId is string &&
+        x.sku is string &&
+        x.name is string && x.name.size() <= 120 &&
+        x.basePrice is number && x.basePrice >= 0 &&
+        x.cost is number && x.cost >= 0 &&
+        x.unitPrice is number && x.unitPrice >= 0 &&
+        x.quantity is number && x.quantity >= 1 && x.quantity <= 10000 &&
+        x.modifiers is list && x.modifiers.size() <= 30 &&
         (
-          item.modifiers.size() == 0 ||
+          x.modifiers.size() == 0 ||
           (
-            isValidSelectedModifier(item.modifiers[0]) &&
-            isValidSelectedModifier(item.modifiers[item.modifiers.size() - 1])
+            isValidSelectedModifier(x.modifiers[0]) &&
+            (x.modifiers.size() < 2 || x.modifiers[x.modifiers.size() - 1] is map)
           )
         ) &&
-        isValidString(item.note, 0, 200);
+        x.note is string && x.note.size() <= 200;
     }
 
     function isValidDiscountConfig(discount) {
-      return discount is map &&
-        discount.keys().hasAll(['type', 'value', 'label']) &&
-        discount.keys().hasOnly(['type', 'value', 'label']) &&
-        discount.type is string &&
-        discount.type in ['percent', 'fixed'] &&
-        isValidNumber(discount.value, 0, 100000000) &&
-        (discount.type != 'percent' || discount.value <= 100) &&
-        isValidString(discount.label, 1, 100);
+      let dc = discount;
+      return dc is map &&
+        dc.keys().hasAll(['type', 'value', 'label']) &&
+        dc.keys().hasOnly(['type', 'value', 'label']) &&
+        dc.type in ['percent', 'fixed'] &&
+        dc.value is number && dc.value >= 0 &&
+        (dc.type != 'percent' || dc.value <= 100) &&
+        dc.label is string && dc.label.size() <= 100;
     }
 
     function isValidPaymentBreakdown(payment, orderTotal) {
-      return payment is map &&
-        payment.keys().hasAll(['method']) &&
-        payment.keys().hasOnly([
+      let p = payment;
+      return p is map &&
+        p.keys().hasAll(['method']) &&
+        p.keys().hasOnly([
           'method', 'cashTendered', 'changeAmount',
           'cashPart', 'nonCashPart', 'nonCashMethod', 'referenceCode'
         ]) &&
-        payment.method is string &&
-        payment.method in ['cash', 'qris', 'card', 'split'] &&
-        (!('cashTendered' in payment) || isValidNumber(payment.cashTendered, 0, 1000000000)) &&
-        (!('changeAmount' in payment) || isValidNumber(payment.changeAmount, 0, 1000000000)) &&
-        (!('cashPart' in payment) || isValidNumber(payment.cashPart, 0, 1000000000)) &&
-        (!('nonCashPart' in payment) || isValidNumber(payment.nonCashPart, 0, 1000000000)) &&
-        (!('nonCashMethod' in payment) || (payment.nonCashMethod is string && payment.nonCashMethod in ['qris', 'card'])) &&
-        (!('referenceCode' in payment) || isValidString(payment.referenceCode, 0, 100)) &&
+        p.method in ['cash', 'qris', 'card', 'split'] &&
+        (!('cashTendered' in p) || (p.cashTendered is number && p.cashTendered >= 0)) &&
+        (!('changeAmount' in p) || (p.changeAmount is number && p.changeAmount >= 0)) &&
+        (!('cashPart' in p) || (p.cashPart is number && p.cashPart >= 0)) &&
+        (!('nonCashPart' in p) || (p.nonCashPart is number && p.nonCashPart >= 0)) &&
+        (!('nonCashMethod' in p) || p.nonCashMethod in ['qris', 'card']) &&
+        (!('referenceCode' in p) || (p.referenceCode is string && p.referenceCode.size() <= 100)) &&
         (
-          payment.method != 'cash' ||
-          (
-            'cashTendered' in payment &&
-            'changeAmount' in payment &&
-            payment.cashTendered >= orderTotal
-          )
+          p.method != 'cash' ||
+          ('cashTendered' in p && 'changeAmount' in p && p.cashTendered >= orderTotal)
         ) &&
         (
-          payment.method != 'split' ||
+          p.method != 'split' ||
           (
-            'cashPart' in payment &&
-            'nonCashPart' in payment &&
-            'nonCashMethod' in payment &&
-            math.abs((payment.cashPart + payment.nonCashPart) - orderTotal) <= 1
+            'cashPart' in p &&
+            'nonCashPart' in p &&
+            'nonCashMethod' in p &&
+            math.abs((p.cashPart + p.nonCashPart) - orderTotal) <= 1
           )
         );
     }
 
     function isValidCashMovement(mov) {
-      return mov is map &&
-        mov.keys().hasAll(['id', 'type', 'amount', 'reason', 'createdAt', 'cashierName']) &&
-        mov.keys().hasOnly(['id', 'type', 'amount', 'reason', 'createdAt', 'cashierName']) &&
-        isValidString(mov.id, 1, 64) &&
-        mov.type is string &&
-        mov.type in ['in', 'out'] &&
-        isValidNumber(mov.amount, 1, 1000000000) &&
-        isValidString(mov.reason, 1, 200) &&
-        isValidDateString(mov.createdAt) &&
-        isValidString(mov.cashierName, 0, 100);
+      let mv = mov;
+      return mv is map &&
+        mv.keys().hasAll(['id', 'type', 'amount', 'reason', 'createdAt', 'cashierName']) &&
+        mv.keys().hasOnly(['id', 'type', 'amount', 'reason', 'createdAt', 'cashierName']) &&
+        mv.id is string && mv.id.size() <= 64 &&
+        mv.type in ['in', 'out'] &&
+        mv.amount is number && mv.amount >= 1 &&
+        mv.reason is string && mv.reason.size() >= 1 && mv.reason.size() <= 200 &&
+        isValidDateString(mv.createdAt) &&
+        mv.cashierName is string && mv.cashierName.size() <= 100;
     }
 
     // ===============================================================
@@ -350,23 +353,42 @@ service cloud.firestore {
     // ===============================================================
 
     function isValidStore(data, userId) {
+      let d = data;
       return hasRequiredFields([
           'ownerUid', 'email', 'phoneNumber', 'displayName', 'createdAt', 'updatedAt'
         ]) &&
         hasOnlyAllowedFields([
-          'ownerUid', 'email', 'phoneNumber', 'displayName', 'createdAt', 'updatedAt'
+          'ownerUid', 'email', 'phoneNumber', 'displayName',
+          'ownerName', 'namaPemilik', 'createdAt', 'updatedAt'
         ]) &&
-        data.ownerUid == userId &&
-        data.email is string &&
-        (data.email == '' || isValidEmail(data.email)) &&
-        isValidString(data.phoneNumber, 0, 32) &&
-        isValidString(data.displayName, 0, 120) &&
-        data.createdAt is timestamp &&
-        data.updatedAt is timestamp &&
-        data.updatedAt == request.time;
+        d.ownerUid == userId &&
+        d.email is string &&
+        (d.email == '' || isValidEmail(d.email)) &&
+        isValidString(d.phoneNumber, 0, 32) &&
+        isValidString(d.displayName, 0, 120) &&
+        isValidOptionalString('ownerName', 0, 120) &&
+        isValidOptionalString('namaPemilik', 0, 120) &&
+        d.createdAt is timestamp &&
+        d.updatedAt is timestamp &&
+        d.updatedAt == request.time;
+    }
+
+    function isValidStoreProfileUpdate() {
+      let req = request.resource.data;
+      let res = resource.data;
+      let affected = req.diff(res).affectedKeys();
+      return affected.hasOnly(['email', 'phoneNumber', 'displayName', 'ownerName', 'updatedAt']) &&
+        'updatedAt' in req &&
+        req.updatedAt is timestamp &&
+        req.updatedAt == request.time &&
+        (!affected.hasAny(['email']) || ('email' in req && req.email is string && (req.email == '' || isValidEmail(req.email)))) &&
+        (!affected.hasAny(['phoneNumber']) || ('phoneNumber' in req && isValidString(req.phoneNumber, 0, 32))) &&
+        (!affected.hasAny(['displayName']) || ('displayName' in req && isValidString(req.displayName, 0, 120))) &&
+        (!affected.hasAny(['ownerName']) || ('ownerName' in req && isValidString(req.ownerName, 0, 120)));
     }
 
     function isValidStoreSettings(data) {
+      let d = data;
       return hasRequiredFields([
           'storeName', 'tagline', 'address', 'phone', 'receiptFooter', 'cashierName',
           'taxEnabled', 'taxRate', 'serviceChargeEnabled', 'serviceChargeRate',
@@ -377,60 +399,62 @@ service cloud.firestore {
           'taxEnabled', 'taxRate', 'serviceChargeEnabled', 'serviceChargeRate',
           'tables', 'qrisPayload', 'qrisImageFallback', 'updatedAt'
         ]) &&
-        isValidString(data.storeName, 0, 120) &&
-        isValidString(data.tagline, 0, 200) &&
-        isValidString(data.address, 0, 300) &&
-        isValidString(data.phone, 0, 40) &&
-        isValidString(data.receiptFooter, 0, 500) &&
-        isValidString(data.cashierName, 0, 100) &&
-        data.taxEnabled is bool &&
-        isValidNumber(data.taxRate, 0, 100) &&
-        data.serviceChargeEnabled is bool &&
-        isValidNumber(data.serviceChargeRate, 0, 100) &&
-        data.tables is list &&
-        data.tables.size() >= 1 &&
-        data.tables.size() <= 100 &&
-        isValidString(data.tables[0], 1, 50) &&
-        isValidString(data.tables[data.tables.size() - 1], 1, 50) &&
-        data.tables.join(',').size() <= 3000 &&
+        isValidString(d.storeName, 0, 120) &&
+        isValidString(d.tagline, 0, 200) &&
+        isValidString(d.address, 0, 300) &&
+        isValidString(d.phone, 0, 40) &&
+        isValidString(d.receiptFooter, 0, 500) &&
+        isValidString(d.cashierName, 0, 100) &&
+        d.taxEnabled is bool &&
+        isValidNumber(d.taxRate, 0, 100) &&
+        d.serviceChargeEnabled is bool &&
+        isValidNumber(d.serviceChargeRate, 0, 100) &&
+        d.tables is list &&
+        d.tables.size() >= 1 &&
+        d.tables.size() <= 100 &&
+        isValidString(d.tables[0], 1, 50) &&
+        (d.tables.size() < 2 || d.tables[d.tables.size() - 1] is string) &&
         isValidOptionalString('qrisPayload', 0, 2000) &&
         (
-          !('qrisImageFallback' in data) ||
-          data.qrisImageFallback == '' ||
-          isValidUrl(data.qrisImageFallback) ||
-          isValidRasterDataUrl(data.qrisImageFallback, 850000)
+          !('qrisImageFallback' in d) ||
+          d.qrisImageFallback == '' ||
+          isValidUrl(d.qrisImageFallback) ||
+          isValidRasterDataUrl(d.qrisImageFallback, 850000)
         ) &&
-        data.updatedAt is timestamp &&
-        data.updatedAt == request.time;
+        d.updatedAt is timestamp &&
+        d.updatedAt == request.time;
     }
 
     function isValidCategory(data, categoryId) {
+      let d = data;
       return hasRequiredFields(['id', 'name', 'accent', 'sortOrder', 'createdAt']) &&
         hasOnlyAllowedFields(['id', 'name', 'accent', 'sortOrder', 'createdAt']) &&
-        isValidString(data.id, 1, 64) &&
-        data.id == categoryId &&
-        isValidString(data.name, 1, 60) &&
-        isValidHexColor(data.accent) &&
-        isValidNumber(data.sortOrder, 0, 10000) &&
-        data.createdAt is timestamp;
+        isValidString(d.id, 1, 64) &&
+        d.id == categoryId &&
+        isValidString(d.name, 1, 60) &&
+        isValidHexColor(d.accent) &&
+        isValidNumber(d.sortOrder, 0, 10000) &&
+        d.createdAt is timestamp;
     }
 
     function isValidModifierGroup(data, groupId) {
+      let d = data;
       return hasRequiredFields(['id', 'name', 'required', 'multiSelect', 'options']) &&
         hasOnlyAllowedFields(['id', 'name', 'required', 'multiSelect', 'options']) &&
-        isValidString(data.id, 1, 64) &&
-        data.id == groupId &&
-        isValidString(data.name, 1, 80) &&
-        data.required is bool &&
-        data.multiSelect is bool &&
-        data.options is list &&
-        data.options.size() >= 1 &&
-        data.options.size() <= 30 &&
-        isValidModifierOption(data.options[0]) &&
-        isValidModifierOption(data.options[data.options.size() - 1]);
+        isValidString(d.id, 1, 64) &&
+        d.id == groupId &&
+        isValidString(d.name, 1, 80) &&
+        d.required is bool &&
+        d.multiSelect is bool &&
+        d.options is list &&
+        d.options.size() >= 1 &&
+        d.options.size() <= 30 &&
+        isValidModifierOption(d.options[0]) &&
+        (d.options.size() < 2 || d.options[d.options.size() - 1] is map);
     }
 
     function isValidProduct(data, productId) {
+      let d = data;
       return hasRequiredFields([
           'id', 'sku', 'name', 'categoryId', 'price', 'cost',
           'available', 'trackStock', 'stock', 'lowStockThreshold',
@@ -442,41 +466,51 @@ service cloud.firestore {
           'accentColor', 'modifierGroupIds', 'description', 'imageUrl',
           'createdAt', 'updatedAt'
         ]) &&
-        isValidString(data.id, 1, 64) &&
-        data.id == productId &&
-        isValidString(data.sku, 1, 40) &&
-        isValidString(data.name, 1, 120) &&
-        isValidString(data.categoryId, 1, 64) &&
-        isValidNumber(data.price, 0, 100000000) &&
-        isValidNumber(data.cost, 0, 100000000) &&
-        data.available is bool &&
-        data.trackStock is bool &&
-        isValidNumber(data.stock, 0, 1000000) &&
-        isValidNumber(data.lowStockThreshold, 0, 1000000) &&
-        isValidHexColor(data.accentColor) &&
-        isValidList(data.modifierGroupIds, 20) &&
+        isValidString(d.id, 1, 64) &&
+        d.id == productId &&
+        isValidString(d.sku, 1, 40) &&
+        isValidString(d.name, 1, 120) &&
+        isValidString(d.categoryId, 1, 64) &&
+        isValidNumber(d.price, 0, 100000000) &&
+        isValidNumber(d.cost, 0, 100000000) &&
+        d.available is bool &&
+        d.trackStock is bool &&
+        isValidNumber(d.stock, 0, 1000000) &&
+        isValidNumber(d.lowStockThreshold, 0, 1000000) &&
+        isValidHexColor(d.accentColor) &&
+        isValidList(d.modifierGroupIds, 20) &&
         (
-          data.modifierGroupIds.size() == 0 ||
+          d.modifierGroupIds.size() == 0 ||
           (
-            isValidString(data.modifierGroupIds[0], 1, 64) &&
-            isValidString(data.modifierGroupIds[data.modifierGroupIds.size() - 1], 1, 64) &&
-            data.modifierGroupIds.join(',').size() <= 1300
+            isValidString(d.modifierGroupIds[0], 1, 64) &&
+            (d.modifierGroupIds.size() < 2 || d.modifierGroupIds[d.modifierGroupIds.size() - 1] is string)
           )
         ) &&
         isValidOptionalString('description', 0, 500) &&
         (
-          !('imageUrl' in data) ||
-          data.imageUrl == '' ||
-          isValidUrl(data.imageUrl) ||
-          isValidRelativeImagePath(data.imageUrl) ||
-          isValidRasterDataUrl(data.imageUrl, 400000)
+          !('imageUrl' in d) ||
+          d.imageUrl == '' ||
+          isValidUrl(d.imageUrl) ||
+          isValidRelativeImagePath(d.imageUrl) ||
+          isValidRasterDataUrl(d.imageUrl, 850000)
         ) &&
-        data.createdAt is timestamp &&
-        data.updatedAt is timestamp &&
-        data.updatedAt == request.time;
+        d.createdAt is timestamp &&
+        d.updatedAt is timestamp &&
+        d.updatedAt == request.time;
+    }
+
+    function isValidProductStockUpdate() {
+      let req = request.resource.data;
+      let affected = req.diff(resource.data).affectedKeys();
+      return affected.hasOnly(['stock', 'available', 'trackStock', 'updatedAt']) &&
+        'stock' in req && req.stock is number && req.stock >= 0 && req.stock <= 1000000 &&
+        'available' in req && req.available is bool &&
+        'trackStock' in req && req.trackStock is bool &&
+        'updatedAt' in req && req.updatedAt == request.time;
     }
 
     function isValidHeldOrder(data, holdId) {
+      let d = data;
       return hasRequiredFields([
           'id', 'label', 'orderType', 'tableNumber', 'customerName',
           'items', 'discount', 'heldAt', 'serverCreatedAt'
@@ -485,98 +519,93 @@ service cloud.firestore {
           'id', 'label', 'orderType', 'tableNumber', 'customerName',
           'items', 'discount', 'heldAt', 'serverCreatedAt'
         ]) &&
-        isValidString(data.id, 1, 64) &&
-        data.id == holdId &&
-        isValidString(data.label, 0, 120) &&
-        isValidOrderType(data.orderType) &&
-        isValidString(data.tableNumber, 0, 60) &&
-        isValidString(data.customerName, 0, 100) &&
-        data.items is list &&
-        data.items.size() >= 1 &&
-        data.items.size() <= 200 &&
-        isValidCartItem(data.items[0]) &&
-        isValidCartItem(data.items[data.items.size() - 1]) &&
-        (data.discount == null || isValidDiscountConfig(data.discount)) &&
-        isValidDateString(data.heldAt) &&
-        data.serverCreatedAt is timestamp;
+        d.id == holdId &&
+        d.id is string && d.id.size() <= 64 &&
+        d.label is string && d.label.size() <= 120 &&
+        d.orderType in ['dine_in', 'takeaway', 'delivery'] &&
+        d.tableNumber is string && d.tableNumber.size() <= 60 &&
+        d.customerName is string && d.customerName.size() <= 100 &&
+        d.items is list && d.items.size() >= 1 && d.items.size() <= 200 &&
+        isValidCartItem(d.items[0]) &&
+        (d.items.size() < 2 || d.items[d.items.size() - 1] is map) &&
+        (d.discount == null || isValidDiscountConfig(d.discount)) &&
+        isValidDateString(d.heldAt) &&
+        d.serverCreatedAt is timestamp;
     }
 
     function isValidOrder(data, orderId) {
-      return hasRequiredFields([
+      let d = data;
+      return d.keys().hasAll([
           'id', 'invoiceNumber', 'createdAt', 'serverCreatedAt', 'orderType',
           'tableNumber', 'customerName', 'cashierName', 'shiftId', 'items',
           'subtotal', 'discountAmount', 'serviceChargeRate', 'serviceChargeAmount',
           'taxRate', 'taxAmount', 'total', 'payment', 'kitchenStatus', 'status'
         ]) &&
-        hasOnlyAllowedFields([
+        d.keys().hasOnly([
           'id', 'invoiceNumber', 'createdAt', 'serverCreatedAt', 'orderType',
           'tableNumber', 'customerName', 'cashierName', 'shiftId', 'items',
           'subtotal', 'discountAmount', 'discountLabel', 'serviceChargeRate',
           'serviceChargeAmount', 'taxRate', 'taxAmount', 'total', 'payment',
           'kitchenStatus', 'status', 'voidReason', 'voidedAt'
         ]) &&
-        isValidString(data.id, 1, 64) &&
-        data.id == orderId &&
-        isValidString(data.invoiceNumber, 1, 40) &&
-        isValidDateString(data.createdAt) &&
-        data.serverCreatedAt is timestamp &&
-        isValidOrderType(data.orderType) &&
-        isValidString(data.tableNumber, 0, 60) &&
-        isValidString(data.customerName, 0, 100) &&
-        isValidString(data.cashierName, 0, 100) &&
-        isValidString(data.shiftId, 1, 64) &&
-        data.items is list &&
-        data.items.size() >= 1 &&
-        data.items.size() <= 200 &&
-        isValidCartItem(data.items[0]) &&
-        isValidCartItem(data.items[data.items.size() - 1]) &&
-        isValidNumber(data.subtotal, 0, 1000000000) &&
-        isValidNumber(data.discountAmount, 0, data.subtotal) &&
-        isValidOptionalString('discountLabel', 0, 100) &&
-        isValidNumber(data.serviceChargeRate, 0, 100) &&
-        isValidNumber(data.serviceChargeAmount, 0, 1000000000) &&
-        isValidNumber(data.taxRate, 0, 100) &&
-        isValidNumber(data.taxAmount, 0, 1000000000) &&
-        isValidNumber(data.total, 0, 1000000000) &&
-        isValidPaymentBreakdown(data.payment, data.total) &&
-        data.kitchenStatus is string &&
-        data.kitchenStatus in ['preparing', 'ready', 'completed'] &&
-        data.status is string &&
-        data.status in ['paid', 'void'] &&
+        d.id == orderId &&
+        d.invoiceNumber is string && d.invoiceNumber.size() <= 40 &&
+        isValidDateString(d.createdAt) &&
+        d.serverCreatedAt is timestamp &&
+        d.orderType in ['dine_in', 'takeaway', 'delivery'] &&
+        d.tableNumber is string && d.tableNumber.size() <= 60 &&
+        d.customerName is string && d.customerName.size() <= 100 &&
+        d.cashierName is string && d.cashierName.size() <= 100 &&
+        d.shiftId is string &&
+        d.items is list && d.items.size() >= 1 && d.items.size() <= 200 &&
+        isValidCartItem(d.items[0]) &&
+        (d.items.size() < 2 || d.items[d.items.size() - 1] is map) &&
+        d.subtotal is number && d.subtotal >= 0 &&
+        d.discountAmount is number && d.discountAmount >= 0 && d.discountAmount <= d.subtotal &&
+        (!('discountLabel' in d) || (d.discountLabel is string && d.discountLabel.size() <= 100)) &&
+        d.serviceChargeRate is number && d.serviceChargeRate >= 0 && d.serviceChargeRate <= 100 &&
+        d.serviceChargeAmount is number && d.serviceChargeAmount >= 0 &&
+        d.taxRate is number && d.taxRate >= 0 && d.taxRate <= 100 &&
+        d.taxAmount is number && d.taxAmount >= 0 &&
+        d.total is number && d.total >= 0 &&
+        isValidPaymentBreakdown(d.payment, d.total) &&
+        d.kitchenStatus in ['preparing', 'ready', 'completed'] &&
+        d.status in ['paid', 'void'] &&
         (
-          data.status != 'paid' ||
-          (!('voidReason' in data) && !('voidedAt' in data))
+          d.status != 'paid' ||
+          (!('voidReason' in d) && !('voidedAt' in d))
         ) &&
-        isValidOptionalString('voidReason', 1, 200) &&
-        (!('voidedAt' in data) || isValidDateString(data.voidedAt));
+        (!('voidReason' in d) || (d.voidReason is string && d.voidReason.size() <= 500)) &&
+        (!('voidedAt' in d) || isValidDateString(d.voidedAt));
     }
 
     function isValidOrderUpdate() {
-      return resource.data.status == 'paid' &&
-        areImmutableFieldsUnchanged([
-          'id', 'invoiceNumber', 'createdAt', 'serverCreatedAt', 'orderType',
-          'tableNumber', 'customerName', 'cashierName', 'shiftId', 'items',
-          'subtotal', 'discountAmount', 'discountLabel', 'serviceChargeRate',
-          'serviceChargeAmount', 'taxRate', 'taxAmount', 'total', 'payment'
-        ]) &&
+      let req = request.resource.data;
+      let res = resource.data;
+      let affected = req.diff(res).affectedKeys();
+      return res.status == 'paid' &&
+        'status' in req &&
+        'kitchenStatus' in req &&
         (
           (
-            request.resource.data.status == 'paid' &&
-            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['kitchenStatus'])
+            req.status == 'paid' &&
+            affected.hasOnly(['kitchenStatus']) &&
+            req.kitchenStatus in ['preparing', 'ready', 'completed']
           ) ||
           (
-            request.resource.data.status == 'void' &&
-            request.resource.data.kitchenStatus == 'completed' &&
-            'voidReason' in request.resource.data &&
-            'voidedAt' in request.resource.data &&
-            request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-              'status', 'kitchenStatus', 'voidReason', 'voidedAt'
-            ])
+            req.status == 'void' &&
+            req.kitchenStatus == 'completed' &&
+            affected.hasOnly(['status', 'kitchenStatus', 'voidReason', 'voidedAt']) &&
+            'voidReason' in req &&
+            isValidString(req.voidReason, 1, 500) &&
+            'voidedAt' in req &&
+            isValidDateString(req.voidedAt)
           )
         );
     }
 
     function isValidShift(data, shiftId) {
+      let d = data;
       return hasRequiredFields([
           'id', 'openedAt', 'serverOpenedAt', 'cashierName',
           'openingCash', 'movements', 'status'
@@ -585,47 +614,56 @@ service cloud.firestore {
           'id', 'openedAt', 'serverOpenedAt', 'closedAt', 'cashierName',
           'openingCash', 'closingCashActual', 'movements', 'status'
         ]) &&
-        isValidString(data.id, 1, 64) &&
-        data.id == shiftId &&
-        isValidDateString(data.openedAt) &&
-        data.serverOpenedAt is timestamp &&
-        isValidString(data.cashierName, 0, 100) &&
-        isValidNumber(data.openingCash, 0, 1000000000) &&
-        isValidList(data.movements, 500) &&
+        d.id == shiftId &&
+        d.id is string && d.id.size() <= 64 &&
+        isValidDateString(d.openedAt) &&
+        d.serverOpenedAt is timestamp &&
+        d.cashierName is string && d.cashierName.size() <= 100 &&
+        d.openingCash is number && d.openingCash >= 0 &&
+        isValidList(d.movements, 500) &&
         (
-          data.movements.size() == 0 ||
+          d.movements.size() == 0 ||
           (
-            isValidCashMovement(data.movements[0]) &&
-            isValidCashMovement(data.movements[data.movements.size() - 1])
+            isValidCashMovement(d.movements[0]) &&
+            (d.movements.size() < 2 || d.movements[d.movements.size() - 1] is map)
           )
         ) &&
-        data.status is string &&
-        data.status in ['open', 'closed'] &&
-        (!('closedAt' in data) || isValidDateString(data.closedAt)) &&
-        (!('closingCashActual' in data) || isValidNumber(data.closingCashActual, 0, 1000000000));
+        d.status in ['open', 'closed'] &&
+        (!('closedAt' in d) || isValidDateString(d.closedAt)) &&
+        (!('closingCashActual' in d) || (d.closingCashActual is number && d.closingCashActual >= 0));
     }
 
     function isValidShiftUpdate() {
-      return resource.data.status == 'open' &&
-        areImmutableFieldsUnchanged(['id', 'openedAt', 'serverOpenedAt', 'openingCash']) &&
+      let req = request.resource.data;
+      let res = resource.data;
+      let affected = req.diff(res).affectedKeys();
+      return res.status == 'open' &&
+        'status' in req &&
         (
           (
-            request.resource.data.status == 'open' &&
-            !('closedAt' in request.resource.data) &&
-            !('closingCashActual' in request.resource.data) &&
-            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['cashierName', 'movements']) &&
+            req.status == 'open' &&
+            !('closedAt' in req) &&
+            !('closingCashActual' in req) &&
+            affected.hasOnly(['cashierName', 'movements']) &&
+            'cashierName' in req &&
+            isValidString(req.cashierName, 0, 100) &&
+            'movements' in req &&
+            isValidList(req.movements, 500) &&
             (
-              !request.resource.data.diff(resource.data).affectedKeys().hasAny(['movements']) ||
-              request.resource.data.movements.size() == resource.data.movements.size() + 1
+              !affected.hasAny(['movements']) ||
+              (
+                req.movements.size() == res.movements.size() + 1 &&
+                isValidCashMovement(req.movements[0])
+              )
             )
           ) ||
           (
-            request.resource.data.status == 'closed' &&
-            'closedAt' in request.resource.data &&
-            'closingCashActual' in request.resource.data &&
-            request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-              'closedAt', 'closingCashActual', 'status'
-            ])
+            req.status == 'closed' &&
+            affected.hasOnly(['closedAt', 'closingCashActual', 'status']) &&
+            'closedAt' in req &&
+            isValidDateString(req.closedAt) &&
+            'closingCashActual' in req &&
+            req.closingCashActual is number && req.closingCashActual >= 0
           )
         );
     }
@@ -641,9 +679,14 @@ service cloud.firestore {
         isValidStore(request.resource.data, userId) &&
         request.resource.data.createdAt == request.time;
       allow update: if isOwner(userId) &&
-        ownerUidNotModified() &&
-        isValidStore(request.resource.data, userId) &&
-        areImmutableFieldsUnchanged(['ownerUid', 'createdAt']);
+        (
+          isValidStoreProfileUpdate() ||
+          (
+            ownerUidNotModified() &&
+            isValidStore(request.resource.data, userId) &&
+            areImmutableFieldsUnchanged(['ownerUid', 'createdAt'])
+          )
+        );
       allow delete: if false;
 
       // Page: Laporan & Pengaturan (Singleton Settings)
@@ -686,8 +729,13 @@ service cloud.firestore {
           isValidProduct(request.resource.data, productId) &&
           request.resource.data.createdAt == request.time;
         allow update: if isOwner(userId) &&
-          isValidProduct(request.resource.data, productId) &&
-          areImmutableFieldsUnchanged(['id', 'createdAt']);
+          (
+            isValidProductStockUpdate() ||
+            (
+              isValidProduct(request.resource.data, productId) &&
+              areImmutableFieldsUnchanged(['id', 'createdAt'])
+            )
+          );
         allow delete: if isOwner(userId);
       }
 
@@ -708,7 +756,6 @@ service cloud.firestore {
           isValidOrder(request.resource.data, orderId) &&
           request.resource.data.serverCreatedAt == request.time;
         allow update: if isOwner(userId) &&
-          isValidOrder(request.resource.data, orderId) &&
           isValidOrderUpdate();
         allow delete: if isOwner(userId);
       }
@@ -724,7 +771,6 @@ service cloud.firestore {
           !('closingCashActual' in request.resource.data) &&
           request.resource.data.serverOpenedAt == request.time;
         allow update: if isOwner(userId) &&
-          isValidShift(request.resource.data, shiftId) &&
           isValidShiftUpdate();
         allow delete: if isOwner(userId);
       }

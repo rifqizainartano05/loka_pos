@@ -50,6 +50,7 @@ export function App() {
 
   const {
     db,
+    ownerName,
     loading: storeLoading,
     firestoreError,
     completeSale,
@@ -364,6 +365,7 @@ export function App() {
         activeTab={activeTab}
         onSelectTab={setActiveTab}
         storeName={db.settings.storeName}
+        ownerName={ownerName}
         userLabel={userLabel}
         isOnline={isOnline}
         canInstall={canInstall}

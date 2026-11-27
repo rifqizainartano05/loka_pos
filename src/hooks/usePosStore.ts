@@ -20,7 +20,11 @@ import {
   DEFAULT_MODIFIER_GROUPS,
   DEFAULT_STORE_SETTINGS,
 } from '../data/seed'
-import { db as firestoreDb } from '../lib/firebase'
+import {
+  clearPendingOwnerName,
+  db as firestoreDb,
+  getPendingOwnerName,
+} from '../lib/firebase'
 import type {
   CartItem,
   CashMovement,
@@ -75,7 +79,17 @@ function emptyDatabase(): PosDatabase {
   }
 }
 
+export interface StoreProfile {
+  ownerUid?: string
+  email?: string
+  phoneNumber?: string
+  displayName?: string
+  ownerName?: string
+  namaPemilik?: string
+}
+
 export function usePosStore(user: User | null) {
+  const [storeProfile, setStoreProfile] = useState<StoreProfile | null>(null)
   const [settings, setSettings] = useState<StoreSettings>({ ...DEFAULT_STORE_SETTINGS })
   const [categories, setCategories] = useState<Category[]>([])
   const [modifierGroups, setModifierGroups] = useState<ModifierGroup[]>([])
@@ -90,6 +104,7 @@ export function usePosStore(user: User | null) {
     if (!user) {
       setLoading(false)
       setFirestoreError('')
+      setStoreProfile(null)
       setSettings({ ...DEFAULT_STORE_SETTINGS })
       setCategories([])
       setModifierGroups([])
@@ -110,29 +125,62 @@ export function usePosStore(user: User | null) {
 
     const bootstrapStore = async () => {
       try {
+        const pendingName = getPendingOwnerName()
+        if (pendingName) {
+          clearPendingOwnerName()
+        }
+        const resolvedDisplayName = user.displayName?.trim() || pendingName || ''
+
         const storeSnap = await getDoc(storeRef)
         if (!storeSnap.exists()) {
-          await setDoc(
-            storeRef,
-            stripUndefined({
-              ownerUid: uid,
-              email: user.email ?? '',
-              phoneNumber: user.phoneNumber ?? '',
-              displayName: user.displayName ?? '',
-              createdAt: serverTimestamp(),
-              updatedAt: serverTimestamp(),
-            })
-          )
+          try {
+            await setDoc(
+              storeRef,
+              stripUndefined({
+                ownerUid: uid,
+                email: user.email ?? '',
+                phoneNumber: user.phoneNumber ?? '',
+                displayName: resolvedDisplayName,
+                createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              })
+            )
+          } catch (storeCreateErr) {
+            const errCode = (storeCreateErr as { code?: string })?.code
+            if (errCode === 'permission-denied') {
+              await updateDoc(
+                storeRef,
+                stripUndefined({
+                  email: user.email ?? '',
+                  phoneNumber: user.phoneNumber ?? '',
+                  displayName: resolvedDisplayName,
+                  updatedAt: serverTimestamp(),
+                })
+              )
+            } else {
+              throw storeCreateErr
+            }
+          }
         } else {
-          await updateDoc(
-            storeRef,
-            stripUndefined({
-              email: user.email ?? '',
-              phoneNumber: user.phoneNumber ?? '',
-              displayName: user.displayName ?? '',
-              updatedAt: serverTimestamp(),
-            })
-          )
+          const existing = storeSnap.data() as StoreProfile
+          const nextEmail = user.email || existing.email || ''
+          const nextPhone = user.phoneNumber || existing.phoneNumber || ''
+          const nextDisplayName = resolvedDisplayName || existing.displayName || ''
+          if (
+            nextEmail !== (existing.email ?? '') ||
+            nextPhone !== (existing.phoneNumber ?? '') ||
+            nextDisplayName !== (existing.displayName ?? '')
+          ) {
+            await updateDoc(
+              storeRef,
+              stripUndefined({
+                email: nextEmail,
+                phoneNumber: nextPhone,
+                displayName: nextDisplayName,
+                updatedAt: serverTimestamp(),
+              })
+            )
+          }
         }
 
         const configSnap = await getDoc(settingsConfigRef)
@@ -195,6 +243,18 @@ export function usePosStore(user: User | null) {
 
     bootstrapStore()
 
+    const unsubStore = onSnapshot(
+      storeRef,
+      (snap) => {
+        if (snap.exists()) {
+          setStoreProfile(snap.data() as StoreProfile)
+        }
+      },
+      (err) => {
+        setFirestoreError(err.message)
+      }
+    )
+
     const unsubSettings = onSnapshot(
       settingsConfigRef,
       (snap) => {
@@ -215,6 +275,9 @@ export function usePosStore(user: User | null) {
       query(collection(firestoreDb, 'stores', uid, 'menu_categories'), orderBy('sortOrder', 'asc')),
       (snap) => {
         setCategories(snap.docs.map((d) => ({ ...(d.data() as Category), id: d.id })))
+      },
+      (err) => {
+        setFirestoreError(err.message)
       }
     )
 
@@ -222,6 +285,9 @@ export function usePosStore(user: User | null) {
       collection(firestoreDb, 'stores', uid, 'menu_modifiers'),
       (snap) => {
         setModifierGroups(snap.docs.map((d) => ({ ...(d.data() as ModifierGroup), id: d.id })))
+      },
+      (err) => {
+        setFirestoreError(err.message)
       }
     )
 
@@ -229,6 +295,9 @@ export function usePosStore(user: User | null) {
       query(collection(firestoreDb, 'stores', uid, 'menu_products'), orderBy('name', 'asc')),
       (snap) => {
         setProducts(snap.docs.map((d) => ({ ...(d.data() as Product), id: d.id })))
+      },
+      (err) => {
+        setFirestoreError(err.message)
       }
     )
 
@@ -237,6 +306,9 @@ export function usePosStore(user: User | null) {
       query(collection(firestoreDb, 'stores', uid, 'kasir_holds'), orderBy('serverCreatedAt', 'desc')),
       (snap) => {
         setHeldOrders(snap.docs.map((d) => ({ ...(d.data() as HeldOrder), id: d.id })))
+      },
+      (err) => {
+        setFirestoreError(err.message)
       }
     )
 
@@ -249,6 +321,9 @@ export function usePosStore(user: User | null) {
       ),
       (snap) => {
         setTransactions(snap.docs.map((d) => ({ ...(d.data() as Transaction), id: d.id })))
+      },
+      (err) => {
+        setFirestoreError(err.message)
       }
     )
 
@@ -261,11 +336,15 @@ export function usePosStore(user: User | null) {
       ),
       (snap) => {
         setShifts(snap.docs.map((d) => ({ ...(d.data() as ShiftSession), id: d.id })))
+      },
+      (err) => {
+        setFirestoreError(err.message)
       }
     )
 
     return () => {
       cancelled = true
+      unsubStore()
       unsubSettings()
       unsubCategories()
       unsubModifiers()
@@ -275,6 +354,17 @@ export function usePosStore(user: User | null) {
       unsubShifts()
     }
   }, [user])
+
+  const ownerName =
+    storeProfile?.ownerName?.trim() ||
+    storeProfile?.namaPemilik?.trim() ||
+    storeProfile?.displayName?.trim() ||
+    user?.displayName?.trim() ||
+    storeProfile?.email?.trim() ||
+    user?.email?.trim() ||
+    storeProfile?.phoneNumber?.trim() ||
+    user?.phoneNumber?.trim() ||
+    ''
 
   const activeShift: ShiftSession =
     shifts.find((s) => s.status === 'open') ??
@@ -687,6 +777,7 @@ export function usePosStore(user: User | null) {
 
   return {
     db,
+    ownerName,
     loading,
     firestoreError,
     completeSale,

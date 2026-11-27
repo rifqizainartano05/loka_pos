@@ -16,6 +16,7 @@ interface TopBarProps {
   activeTab: ActiveTab
   onSelectTab: (tab: ActiveTab) => void
   storeName: string
+  ownerName?: string
   userLabel?: string
   isOnline: boolean
   canInstall: boolean
@@ -38,6 +39,7 @@ export function TopBar({
   activeTab,
   onSelectTab,
   storeName,
+  ownerName,
   userLabel,
   isOnline,
   canInstall,
@@ -93,6 +95,11 @@ export function TopBar({
               </span>
             )}
           </div>
+          {ownerName && (
+            <p className="text-[11px] font-medium text-[#64645F] truncate mt-0.5">
+              Pemilik: <span className="font-semibold text-[#3F3F46]">{ownerName}</span>
+            </p>
+          )}
         </div>
       </div>
 
