@@ -43,13 +43,22 @@ import type {
 } from '../types'
 import { calculateCartTotals, generateInvoiceNumber } from '../utils/format'
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    return false
+  }
+  const proto = Object.getPrototypeOf(value)
+  return proto === Object.prototype || proto === null
+}
+
 function stripUndefined<T>(value: T): T {
   if (Array.isArray(value)) {
     return value.map((item) => stripUndefined(item)) as unknown as T
   }
-  if (value !== null && typeof value === 'object') {
+  // Preserve Firestore FieldValue sentinels (e.g. serverTimestamp()), Dates, etc.
+  if (isPlainObject(value)) {
     const out: Record<string, unknown> = {}
-    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    for (const [k, v] of Object.entries(value)) {
       if (v !== undefined) {
         out[k] = stripUndefined(v)
       }
@@ -124,6 +133,7 @@ export function usePosStore(user: User | null) {
     setFirestoreError('')
 
     const bootstrapStore = async () => {
+      let currentStep = 'init'
       try {
         const pendingName = getPendingOwnerName()
         if (pendingName) {
@@ -131,8 +141,10 @@ export function usePosStore(user: User | null) {
         }
         const resolvedDisplayName = user.displayName?.trim() || pendingName || ''
 
+        currentStep = 'store:get'
         const storeSnap = await getDoc(storeRef)
         if (!storeSnap.exists()) {
+          currentStep = 'store:set'
           try {
             await setDoc(
               storeRef,
@@ -148,6 +160,7 @@ export function usePosStore(user: User | null) {
           } catch (storeCreateErr) {
             const errCode = (storeCreateErr as { code?: string })?.code
             if (errCode === 'permission-denied') {
+              currentStep = 'store:fallback-update'
               await updateDoc(
                 storeRef,
                 stripUndefined({
@@ -171,6 +184,7 @@ export function usePosStore(user: User | null) {
             nextPhone !== (existing.phoneNumber ?? '') ||
             nextDisplayName !== (existing.displayName ?? '')
           ) {
+            currentStep = 'store:update'
             await updateDoc(
               storeRef,
               stripUndefined({
@@ -183,8 +197,10 @@ export function usePosStore(user: User | null) {
           }
         }
 
+        currentStep = 'settings:get'
         const configSnap = await getDoc(settingsConfigRef)
         if (!configSnap.exists()) {
+          currentStep = 'settings:set'
           await setDoc(settingsConfigRef, {
             ...DEFAULT_STORE_SETTINGS,
             updatedAt: serverTimestamp(),
@@ -192,10 +208,12 @@ export function usePosStore(user: User | null) {
         }
 
         // Initialize structural categories/modifiers (without any dummy products or dummy transactions)
+        currentStep = 'categories:get'
         const catSnap = await getDocs(
           query(collection(firestoreDb, 'stores', uid, 'menu_categories'), limit(1))
         )
         if (catSnap.empty) {
+          currentStep = 'categories:batch'
           const batch = writeBatch(firestoreDb)
           for (const cat of DEFAULT_CATEGORIES) {
             batch.set(doc(firestoreDb, 'stores', uid, 'menu_categories', cat.id), {
@@ -206,10 +224,12 @@ export function usePosStore(user: User | null) {
           await batch.commit()
         }
 
+        currentStep = 'modifiers:get'
         const modSnap = await getDocs(
           query(collection(firestoreDb, 'stores', uid, 'menu_modifiers'), limit(1))
         )
         if (modSnap.empty) {
+          currentStep = 'modifiers:batch'
           const batch = writeBatch(firestoreDb)
           for (const mg of DEFAULT_MODIFIER_GROUPS) {
             batch.set(doc(firestoreDb, 'stores', uid, 'menu_modifiers', mg.id), mg)
@@ -217,10 +237,12 @@ export function usePosStore(user: User | null) {
           await batch.commit()
         }
 
+        currentStep = 'shifts:get'
         const shiftSnap = await getDocs(
           query(collection(firestoreDb, 'stores', uid, 'laporan_shifts'), limit(1))
         )
         if (shiftSnap.empty) {
+          currentStep = 'shifts:set'
           const initialShiftId = `shift-${Date.now()}`
           await setDoc(doc(firestoreDb, 'stores', uid, 'laporan_shifts', initialShiftId), {
             id: initialShiftId,
@@ -233,15 +255,21 @@ export function usePosStore(user: User | null) {
           })
         }
       } catch (err) {
+        console.error('[Loka POS Firestore]', currentStep, err)
         if (!cancelled) {
           const msg = err instanceof Error ? err.message : 'Gagal menghubungkan ke Firestore.'
-          setFirestoreError(msg)
+          setFirestoreError(`[${currentStep}] ${msg}`)
           setLoading(false)
         }
       }
     }
 
     bootstrapStore()
+
+    const reportListenError = (label: string, err: { message: string }) => {
+      console.error('[Loka POS Firestore listen]', label, err)
+      setFirestoreError(`[listen:${label}] ${err.message}`)
+    }
 
     const unsubStore = onSnapshot(
       storeRef,
@@ -251,7 +279,7 @@ export function usePosStore(user: User | null) {
         }
       },
       (err) => {
-        setFirestoreError(err.message)
+        reportListenError('store', err)
       }
     )
 
@@ -265,7 +293,7 @@ export function usePosStore(user: User | null) {
         setLoading(false)
       },
       (err) => {
-        setFirestoreError(err.message)
+        reportListenError('settings', err)
         setLoading(false)
       }
     )
@@ -277,7 +305,7 @@ export function usePosStore(user: User | null) {
         setCategories(snap.docs.map((d) => ({ ...(d.data() as Category), id: d.id })))
       },
       (err) => {
-        setFirestoreError(err.message)
+        reportListenError('categories', err)
       }
     )
 
@@ -287,7 +315,7 @@ export function usePosStore(user: User | null) {
         setModifierGroups(snap.docs.map((d) => ({ ...(d.data() as ModifierGroup), id: d.id })))
       },
       (err) => {
-        setFirestoreError(err.message)
+        reportListenError('modifiers', err)
       }
     )
 
@@ -297,7 +325,7 @@ export function usePosStore(user: User | null) {
         setProducts(snap.docs.map((d) => ({ ...(d.data() as Product), id: d.id })))
       },
       (err) => {
-        setFirestoreError(err.message)
+        reportListenError('products', err)
       }
     )
 
@@ -308,7 +336,7 @@ export function usePosStore(user: User | null) {
         setHeldOrders(snap.docs.map((d) => ({ ...(d.data() as HeldOrder), id: d.id })))
       },
       (err) => {
-        setFirestoreError(err.message)
+        reportListenError('holds', err)
       }
     )
 
@@ -323,7 +351,7 @@ export function usePosStore(user: User | null) {
         setTransactions(snap.docs.map((d) => ({ ...(d.data() as Transaction), id: d.id })))
       },
       (err) => {
-        setFirestoreError(err.message)
+        reportListenError('orders', err)
       }
     )
 
@@ -338,7 +366,7 @@ export function usePosStore(user: User | null) {
         setShifts(snap.docs.map((d) => ({ ...(d.data() as ShiftSession), id: d.id })))
       },
       (err) => {
-        setFirestoreError(err.message)
+        reportListenError('shifts', err)
       }
     )
 
