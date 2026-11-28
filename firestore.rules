@@ -108,32 +108,37 @@ service cloud.firestore {
     //   - voidedAt: string (optional on create if paid, required on void, ISO 8601 max 40 chars)
     //
     // Subcollection: stores/{userId}/laporan_jualan
-    // Document ID: {reportId}
+    // Document ID: {reportId} (Consolidated Shift Closing FinancialReport — immutable once created)
     // Fields:
-    //   - id: string (required, immutable, == reportId, 1..64 chars)
-    //   - invoiceNumber: string (required, immutable, 1..40 chars)
-    //   - createdAt: string (required, immutable, ISO 8601 date string, max 40 chars)
-    //   - serverCreatedAt: timestamp (required, immutable, == request.time on create)
-    //   - orderType: string (required, immutable, 'dine_in' | 'takeaway' | 'delivery')
-    //   - tableNumber: string (required, immutable, 0..60 chars)
-    //   - customerName: string (required, immutable, 0..100 chars)
-    //   - cashierName: string (required, immutable, 0..100 chars)
-    //   - paymentMethod: string (required, immutable, 'cash' | 'qris' | 'card' | 'split', == payment.method)
-    //   - payment: map<PaymentBreakdown> (required, immutable)
-    //   - subtotal: number (required, immutable, >= 0)
-    //   - discountAmount: number (required, immutable, 0..subtotal)
-    //   - discountLabel: string (optional, immutable, 0..100 chars)
-    //   - serviceChargeRate: number (required, immutable, 0..100)
-    //   - serviceChargeAmount: number (required, immutable, >= 0)
-    //   - taxRate: number (required, immutable, 0..100)
-    //   - taxAmount: number (required, immutable, >= 0)
-    //   - total: number (required, immutable, >= 0)
-    //   - totalCost: number (required, immutable, >= 0)
-    //   - grossProfit: number (required, immutable)
-    //   - items: list<CartItem> (required, immutable, 1..200 items; items[0] and tail validated)
-    //   - status: string (required, 'paid' | 'void'; transitions only paid -> void)
-    //   - voidReason: string (absent when paid; required on paid -> void, 1..500 chars)
-    //   - voidedAt: string (absent when paid; required on paid -> void, ISO 8601 max 40 chars)
+    //   - id: string (required, == reportId, 1..64 chars)
+    //   - reportNumber: string (required, 1..40 chars)
+    //   - openedAt: string (required, ISO 8601 date string, 19..40 chars)
+    //   - closedAt: string (required, ISO 8601 date string, 19..40 chars)
+    //   - serverCreatedAt: timestamp (required, == request.time on create)
+    //   - cashierName: string (required, 0..100 chars)
+    //   - namaToko: string (required, 0..100 chars)
+    //   - totalTransactions: number (required, 1..10000; 0-transaction dummy reports disallowed)
+    //   - paidCount: number (required, 0..10000)
+    //   - voidCount: number (required, 0..10000)
+    //   - totalItemsSold: number (required, 0..1000000)
+    //   - subtotal: number (required, 0..10000000000)
+    //   - totalDiscount: number (required, 0..10000000000)
+    //   - totalServiceCharge: number (required, 0..10000000000)
+    //   - totalTax: number (required, 0..10000000000)
+    //   - totalRevenue: number (required, 0..10000000000)
+    //   - totalCost: number (required, 0..10000000000)
+    //   - grossProfit: number (required, -10000000000..10000000000)
+    //   - cashSales: number (required, 0..10000000000)
+    //   - qrisSales: number (required, 0..10000000000)
+    //   - cardSales: number (required, 0..10000000000)
+    //   - splitSales: number (required, 0..10000000000)
+    //   - openingCash: number (required, 0..1000000000)
+    //   - cashIn: number (required, 0..1000000000)
+    //   - cashOut: number (required, 0..1000000000)
+    //   - expectedDrawerCash: number (required, -1000000000..10000000000)
+    //   - actualDrawerCash: number (required, 0..10000000000)
+    //   - topItems: list<FinancialReportTopItem> (required, 0..50 items; [0] and tail validated as {name, qty, revenue})
+    //   - invoices: list<FinancialReportInvoice> (required, 1..500 items; [0] and tail validated as {invoiceNumber, createdAt, paymentMethod, total, status})
     //
     // ===============================================================
 
@@ -357,6 +362,30 @@ service cloud.firestore {
             math.abs((p.cashPart + p.nonCashPart) - orderTotal) <= 1
           )
         );
+    }
+
+    function isValidFinancialReportTopItem(item) {
+      let x = item;
+      return x is map &&
+        x.keys().hasAll(['name', 'qty', 'revenue']) &&
+        x.keys().hasOnly(['name', 'qty', 'revenue']) &&
+        isValidString(x.name, 0, 120) &&
+        isValidNumber(x.qty, 0, 1000000) &&
+        isValidNumber(x.revenue, 0, 10000000000);
+    }
+
+    function isValidFinancialReportInvoice(inv) {
+      let i = inv;
+      return i is map &&
+        i.keys().hasAll(['invoiceNumber', 'createdAt', 'paymentMethod', 'total', 'status']) &&
+        i.keys().hasOnly(['invoiceNumber', 'createdAt', 'paymentMethod', 'total', 'status']) &&
+        isValidString(i.invoiceNumber, 1, 40) &&
+        isValidDateString(i.createdAt) &&
+        i.paymentMethod is string &&
+        i.paymentMethod in ['cash', 'qris', 'card', 'split'] &&
+        isValidNumber(i.total, 0, 10000000000) &&
+        i.status is string &&
+        i.status in ['paid', 'void'];
     }
 
     // ===============================================================
@@ -585,69 +614,64 @@ service cloud.firestore {
         );
     }
 
-    function isValidSalesReport(data, reportId) {
+    function isValidFinancialReport(data, reportId) {
       let d = data;
       return hasRequiredFields([
-          'id', 'invoiceNumber', 'createdAt', 'serverCreatedAt', 'orderType',
-          'tableNumber', 'customerName', 'cashierName', 'paymentMethod', 'payment',
-          'subtotal', 'discountAmount', 'serviceChargeRate', 'serviceChargeAmount',
-          'taxRate', 'taxAmount', 'total', 'totalCost', 'grossProfit', 'items', 'status'
+          'id', 'reportNumber', 'openedAt', 'closedAt', 'serverCreatedAt',
+          'cashierName', 'namaToko', 'totalTransactions', 'paidCount', 'voidCount',
+          'totalItemsSold', 'subtotal', 'totalDiscount', 'totalServiceCharge',
+          'totalTax', 'totalRevenue', 'totalCost', 'grossProfit',
+          'cashSales', 'qrisSales', 'cardSales', 'splitSales',
+          'openingCash', 'cashIn', 'cashOut', 'expectedDrawerCash', 'actualDrawerCash',
+          'topItems', 'invoices'
         ]) &&
         hasOnlyAllowedFields([
-          'id', 'invoiceNumber', 'createdAt', 'serverCreatedAt', 'orderType',
-          'tableNumber', 'customerName', 'cashierName', 'paymentMethod', 'payment',
-          'subtotal', 'discountAmount', 'discountLabel', 'serviceChargeRate',
-          'serviceChargeAmount', 'taxRate', 'taxAmount', 'total', 'totalCost',
-          'grossProfit', 'items', 'status', 'voidReason', 'voidedAt'
+          'id', 'reportNumber', 'openedAt', 'closedAt', 'serverCreatedAt',
+          'cashierName', 'namaToko', 'totalTransactions', 'paidCount', 'voidCount',
+          'totalItemsSold', 'subtotal', 'totalDiscount', 'totalServiceCharge',
+          'totalTax', 'totalRevenue', 'totalCost', 'grossProfit',
+          'cashSales', 'qrisSales', 'cardSales', 'splitSales',
+          'openingCash', 'cashIn', 'cashOut', 'expectedDrawerCash', 'actualDrawerCash',
+          'topItems', 'invoices'
         ]) &&
-        isValidString(d.id, 1, 64) &&
-        d.id == reportId &&
-        isValidString(d.invoiceNumber, 1, 40) &&
-        isValidDateString(d.createdAt) &&
+        d.id is string && d.id.size() >= 1 && d.id.size() <= 64 && d.id == reportId &&
+        d.reportNumber is string && d.reportNumber.size() >= 1 && d.reportNumber.size() <= 40 &&
+        isValidDateString(d.openedAt) &&
+        isValidDateString(d.closedAt) &&
         d.serverCreatedAt is timestamp &&
-        d.orderType is string &&
-        d.orderType in ['dine_in', 'takeaway', 'delivery'] &&
-        isValidString(d.tableNumber, 0, 60) &&
-        isValidString(d.customerName, 0, 100) &&
-        isValidString(d.cashierName, 0, 100) &&
-        d.paymentMethod is string &&
-        d.paymentMethod in ['cash', 'qris', 'card', 'split'] &&
-        d.total is number && d.total >= 0 &&
-        isValidPaymentBreakdown(d.payment, d.total) &&
-        d.paymentMethod == d.payment.method &&
-        d.subtotal is number && d.subtotal >= 0 &&
-        d.discountAmount is number && d.discountAmount >= 0 && d.discountAmount <= d.subtotal &&
-        (!('discountLabel' in d) || isValidString(d.discountLabel, 0, 100)) &&
-        d.serviceChargeRate is number && d.serviceChargeRate >= 0 && d.serviceChargeRate <= 100 &&
-        d.serviceChargeAmount is number && d.serviceChargeAmount >= 0 &&
-        d.taxRate is number && d.taxRate >= 0 && d.taxRate <= 100 &&
-        d.taxAmount is number && d.taxAmount >= 0 &&
-        d.totalCost is number && d.totalCost >= 0 &&
-        d.grossProfit is number &&
-        d.items is list && d.items.size() >= 1 && d.items.size() <= 200 &&
-        isValidCartItem(d.items[0]) &&
-        (d.items.size() < 2 || isValidCartItem(d.items[d.items.size() - 1])) &&
-        d.status is string &&
-        d.status in ['paid', 'void'] &&
+        d.cashierName is string && d.cashierName.size() <= 100 &&
+        d.namaToko is string && d.namaToko.size() <= 100 &&
+        d.totalTransactions is number && d.totalTransactions >= 1 && d.totalTransactions <= 10000 &&
+        isValidNumber(d.paidCount, 0, 10000) &&
+        isValidNumber(d.voidCount, 0, 10000) &&
+        isValidNumber(d.totalItemsSold, 0, 1000000) &&
+        isValidNumber(d.subtotal, 0, 10000000000) &&
+        isValidNumber(d.totalDiscount, 0, 10000000000) &&
+        isValidNumber(d.totalServiceCharge, 0, 10000000000) &&
+        isValidNumber(d.totalTax, 0, 10000000000) &&
+        isValidNumber(d.totalRevenue, 0, 10000000000) &&
+        isValidNumber(d.totalCost, 0, 10000000000) &&
+        d.grossProfit is number && d.grossProfit >= -10000000000 && d.grossProfit <= 10000000000 &&
+        isValidNumber(d.cashSales, 0, 10000000000) &&
+        isValidNumber(d.qrisSales, 0, 10000000000) &&
+        isValidNumber(d.cardSales, 0, 10000000000) &&
+        isValidNumber(d.splitSales, 0, 10000000000) &&
+        isValidNumber(d.openingCash, 0, 1000000000) &&
+        isValidNumber(d.cashIn, 0, 1000000000) &&
+        isValidNumber(d.cashOut, 0, 1000000000) &&
+        d.expectedDrawerCash is number && d.expectedDrawerCash >= -1000000000 && d.expectedDrawerCash <= 10000000000 &&
+        isValidNumber(d.actualDrawerCash, 0, 10000000000) &&
+        d.topItems is list && d.topItems.size() <= 50 &&
         (
-          d.status != 'paid' ||
-          (!('voidReason' in d) && !('voidedAt' in d))
+          d.topItems.size() == 0 ||
+          (
+            isValidFinancialReportTopItem(d.topItems[0]) &&
+            (d.topItems.size() < 2 || isValidFinancialReportTopItem(d.topItems[d.topItems.size() - 1]))
+          )
         ) &&
-        (!('voidReason' in d) || isValidString(d.voidReason, 0, 500)) &&
-        (!('voidedAt' in d) || isValidDateString(d.voidedAt));
-    }
-
-    function isValidSalesReportUpdate() {
-      let req = request.resource.data;
-      let res = resource.data;
-      let affected = req.diff(res).affectedKeys();
-      return 'status' in res && res.status == 'paid' &&
-        'status' in req && req.status == 'void' &&
-        affected.hasOnly(['status', 'voidReason', 'voidedAt']) &&
-        'voidReason' in req &&
-        isValidString(req.voidReason, 1, 500) &&
-        'voidedAt' in req &&
-        isValidDateString(req.voidedAt);
+        d.invoices is list && d.invoices.size() >= 1 && d.invoices.size() <= 500 &&
+        isValidFinancialReportInvoice(d.invoices[0]) &&
+        (d.invoices.size() < 2 || isValidFinancialReportInvoice(d.invoices[d.invoices.size() - 1]));
     }
 
     // ===============================================================
@@ -777,15 +801,13 @@ service cloud.firestore {
         allow delete: if isOwner(userId);
       }
 
-      // Page: Laporan Penjualan — Unified Sales Reports
+      // Page: Laporan Penjualan — Consolidated Shift Closing Financial Reports
       match /laporan_jualan/{reportId} {
         allow read: if isOwner(userId);
         allow create: if isOwner(userId) &&
-          isValidSalesReport(request.resource.data, reportId) &&
+          isValidFinancialReport(request.resource.data, reportId) &&
           request.resource.data.serverCreatedAt == request.time;
-        allow update: if isOwner(userId) &&
-          isValidSalesReport(request.resource.data, reportId) &&
-          isValidSalesReportUpdate();
+        allow update: if false;
         allow delete: if isOwner(userId);
       }
     }

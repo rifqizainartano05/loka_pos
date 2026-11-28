@@ -85,6 +85,7 @@ export function App() {
     updateSettings,
     addCashMovement,
     closeShiftAndReset,
+    deleteFinancialReport,
     clearTransactionsOnly,
     importDatabase,
   } = usePosStore(user)
@@ -517,6 +518,10 @@ export function App() {
               <ReportsSettingsView
                 db={db}
                 onUpdateSettings={updateSettings}
+                onDeleteFinancialReport={async (reportId) => {
+                  await deleteFinancialReport(reportId)
+                  notify('Arsip laporan keuangan dihapus dari Firestore.')
+                }}
                 onClearTransactions={async () => {
                   await clearTransactionsOnly()
                   notify('Riwayat transaksi berhasil dikosongkan.')
@@ -566,8 +571,8 @@ export function App() {
           transactions={db.transactions}
           onClose={() => setShowShiftModal(false)}
           onAddMovement={addCashMovement}
-          onCloseShift={async () => {
-            await closeShiftAndReset()
+          onCloseShift={async (actualDrawerCash) => {
+            await closeShiftAndReset(actualDrawerCash)
             resetCartState()
             setCompletedTx(null)
             setShowCheckout(false)

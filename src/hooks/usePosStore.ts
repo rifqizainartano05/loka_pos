@@ -23,6 +23,9 @@ import type {
   CashMovement,
   Category,
   DiscountConfig,
+  FinancialReport,
+  FinancialReportInvoice,
+  FinancialReportTopItem,
   HeldOrder,
   KitchenStatus,
   ModifierGroup,
@@ -30,7 +33,6 @@ import type {
   PaymentBreakdown,
   PosDatabase,
   Product,
-  SalesReportEntry,
   SelectedModifier,
   ShiftSession,
   StoreSettings,
@@ -308,50 +310,143 @@ function normalizeTransaction(docId: string, raw: Record<string, unknown>): Tran
   }
 }
 
-function normalizeSalesReport(docId: string, raw: Record<string, unknown>): SalesReportEntry {
-  const orderType: OrderType =
-    raw.orderType === 'takeaway' || raw.orderType === 'delivery' ? raw.orderType : 'dine_in'
-  const payment = normalizePayment(raw.payment)
-  const items = normalizeCartItems(raw.items)
-  const subtotal = Number(raw.subtotal) || 0
-  const discountAmount = Number(raw.discountAmount) || 0
-  const serviceChargeRate = Number(raw.serviceChargeRate) || 0
-  const serviceChargeAmount = Number(raw.serviceChargeAmount) || 0
-  const taxRate = Number(raw.taxRate) || 0
-  const taxAmount = Number(raw.taxAmount) || 0
-  const total = Number(raw.total) || 0
-  const totalCost =
-    raw.totalCost !== undefined
-      ? Math.max(0, Number(raw.totalCost) || 0)
-      : items.reduce((sum, i) => sum + i.cost * i.quantity, 0)
+function normalizeFinancialReport(docId: string, raw: Record<string, unknown>): FinancialReport {
+  const closedAt = toIsoString(
+    raw.closedAt ?? raw.serverCreatedAt ?? raw.createdAt,
+    new Date(0).toISOString()
+  )
+  const openedAt = toIsoString(raw.openedAt ?? raw.createdAt, closedAt)
+
+  const topItems: FinancialReportTopItem[] = Array.isArray(raw.topItems)
+    ? raw.topItems
+        .filter((item): item is Record<string, unknown> => isPlainObject(item))
+        .map((item) => ({
+          name: typeof item.name === 'string' && item.name ? item.name : 'Menu',
+          qty: Math.max(0, Number(item.qty) || 0),
+          revenue: Math.max(0, Number(item.revenue) || 0),
+        }))
+    : normalizeCartItems(raw.items).map((item) => ({
+        name: item.name,
+        qty: item.quantity,
+        revenue: item.unitPrice * item.quantity,
+      }))
+
+  const invoices: FinancialReportInvoice[] = Array.isArray(raw.invoices)
+    ? raw.invoices
+        .filter((inv): inv is Record<string, unknown> => isPlainObject(inv))
+        .map((inv) => {
+          const pm =
+            inv.paymentMethod === 'qris' ||
+            inv.paymentMethod === 'card' ||
+            inv.paymentMethod === 'split'
+              ? inv.paymentMethod
+              : 'cash'
+          return {
+            invoiceNumber:
+              typeof inv.invoiceNumber === 'string' && inv.invoiceNumber ? inv.invoiceNumber : '-',
+            createdAt: toIsoString(inv.createdAt, closedAt),
+            paymentMethod: pm,
+            total: Math.max(0, Number(inv.total) || 0),
+            status: inv.status === 'void' ? 'void' : 'paid',
+          }
+        })
+    : typeof raw.invoiceNumber === 'string' && raw.invoiceNumber
+      ? [
+          {
+            invoiceNumber: raw.invoiceNumber,
+            createdAt: toIsoString(raw.createdAt, closedAt),
+            paymentMethod: normalizePayment(raw.payment).method,
+            total: Math.max(0, Number(raw.total) || 0),
+            status: raw.status === 'void' ? 'void' : 'paid',
+          },
+        ]
+      : []
+
+  const totalRevenue = Number(raw.totalRevenue ?? raw.total) || 0
+  const totalServiceCharge = Number(raw.totalServiceCharge ?? raw.serviceChargeAmount) || 0
+  const totalTax = Number(raw.totalTax ?? raw.taxAmount) || 0
+  const totalCost = Math.max(0, Number(raw.totalCost) || 0)
   const grossProfit =
     raw.grossProfit !== undefined
       ? Number(raw.grossProfit) || 0
-      : total - taxAmount - serviceChargeAmount - totalCost
+      : totalRevenue - totalTax - totalServiceCharge - totalCost
+
+  const legacyMethod = normalizePayment(raw.payment).method
+  const cashSales =
+    raw.cashSales !== undefined
+      ? Number(raw.cashSales) || 0
+      : legacyMethod === 'cash'
+        ? totalRevenue
+        : 0
+  const qrisSales =
+    raw.qrisSales !== undefined
+      ? Number(raw.qrisSales) || 0
+      : legacyMethod === 'qris'
+        ? totalRevenue
+        : 0
+  const cardSales =
+    raw.cardSales !== undefined
+      ? Number(raw.cardSales) || 0
+      : legacyMethod === 'card'
+        ? totalRevenue
+        : 0
+  const splitSales =
+    raw.splitSales !== undefined
+      ? Number(raw.splitSales) || 0
+      : legacyMethod === 'split'
+        ? totalRevenue
+        : 0
+
+  const paidCount =
+    raw.paidCount !== undefined
+      ? Math.max(0, Number(raw.paidCount) || 0)
+      : invoices.filter((i) => i.status === 'paid').length
+  const voidCount =
+    raw.voidCount !== undefined
+      ? Math.max(0, Number(raw.voidCount) || 0)
+      : invoices.filter((i) => i.status === 'void').length
+  const totalTransactions =
+    raw.totalTransactions !== undefined
+      ? Math.max(1, Number(raw.totalTransactions) || 0)
+      : Math.max(1, invoices.length)
+
   return {
     id: typeof raw.id === 'string' && raw.id.trim() ? raw.id : docId,
-    invoiceNumber: typeof raw.invoiceNumber === 'string' && raw.invoiceNumber ? raw.invoiceNumber : docId,
-    createdAt: toIsoString(raw.createdAt ?? raw.serverCreatedAt, new Date(0).toISOString()),
-    orderType,
-    tableNumber: typeof raw.tableNumber === 'string' ? raw.tableNumber : '',
-    customerName: typeof raw.customerName === 'string' ? raw.customerName : '',
+    reportNumber:
+      typeof raw.reportNumber === 'string' && raw.reportNumber.trim()
+        ? raw.reportNumber
+        : typeof raw.invoiceNumber === 'string' && raw.invoiceNumber.trim()
+          ? raw.invoiceNumber
+          : docId,
+    openedAt,
+    closedAt,
     cashierName: typeof raw.cashierName === 'string' ? raw.cashierName : '',
-    paymentMethod: payment.method,
-    payment,
-    subtotal,
-    discountAmount,
-    discountLabel: typeof raw.discountLabel === 'string' ? raw.discountLabel : undefined,
-    serviceChargeRate,
-    serviceChargeAmount,
-    taxRate,
-    taxAmount,
-    total,
+    namaToko: typeof raw.namaToko === 'string' ? raw.namaToko : '',
+    totalTransactions,
+    paidCount,
+    voidCount,
+    totalItemsSold:
+      raw.totalItemsSold !== undefined
+        ? Math.max(0, Number(raw.totalItemsSold) || 0)
+        : topItems.reduce((sum, i) => sum + i.qty, 0),
+    subtotal: Number(raw.subtotal) || 0,
+    totalDiscount: Number(raw.totalDiscount ?? raw.discountAmount) || 0,
+    totalServiceCharge,
+    totalTax,
+    totalRevenue,
     totalCost,
     grossProfit,
-    items,
-    status: raw.status === 'void' ? 'void' : 'paid',
-    voidReason: typeof raw.voidReason === 'string' ? raw.voidReason : undefined,
-    voidedAt: raw.voidedAt ? toIsoString(raw.voidedAt) : undefined,
+    cashSales,
+    qrisSales,
+    cardSales,
+    splitSales,
+    openingCash: Math.max(0, Number(raw.openingCash) || 0),
+    cashIn: Math.max(0, Number(raw.cashIn) || 0),
+    cashOut: Math.max(0, Number(raw.cashOut) || 0),
+    expectedDrawerCash: Number(raw.expectedDrawerCash) || 0,
+    actualDrawerCash: Number(raw.actualDrawerCash) || 0,
+    topItems,
+    invoices,
   }
 }
 
@@ -380,7 +475,7 @@ export function usePosStore(user: User | null) {
   const [modifierGroups, setModifierGroups] = useState<ModifierGroup[]>([])
   const [products, setProducts] = useState<Product[]>([])
   const [transactions, setTransactions] = useState<Transaction[]>([])
-  const [salesReports, setSalesReports] = useState<SalesReportEntry[]>([])
+  const [financialReports, setFinancialReports] = useState<FinancialReport[]>([])
   const [heldOrders, setHeldOrders] = useState<HeldOrder[]>([])
   const [loading, setLoading] = useState<boolean>(true)
   const [firestoreError, setFirestoreError] = useState<string>('')
@@ -399,7 +494,7 @@ export function usePosStore(user: User | null) {
       setModifierGroups([])
       setProducts([])
       setTransactions([])
-      setSalesReports([])
+      setFinancialReports([])
       setHeldOrders([])
       categoryCreatedAtRef.current.clear()
       productCreatedAtRef.current.clear()
@@ -618,14 +713,14 @@ export function usePosStore(user: User | null) {
       }
     )
 
-    // Halaman Laporan unified subcollection: laporan_jualan
-    const unsubSalesReports = onSnapshot(
+    // Halaman Laporan unified subcollection: laporan_jualan (hanya ditulis saat Tutup Shift jika ada transaksi)
+    const unsubFinancialReports = onSnapshot(
       collection(firestoreDb, 'stores', uid, 'laporan_jualan'),
       (snap) => {
         const list = snap.docs
-          .map((d) => normalizeSalesReport(d.id, d.data() as Record<string, unknown>))
-          .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-        setSalesReports(list)
+          .map((d) => normalizeFinancialReport(d.id, d.data() as Record<string, unknown>))
+          .sort((a, b) => b.closedAt.localeCompare(a.closedAt))
+        setFinancialReports(list)
       },
       (err) => {
         reportListenError('laporan_jualan', err)
@@ -640,7 +735,7 @@ export function usePosStore(user: User | null) {
       unsubProducts()
       unsubHeld()
       unsubOrders()
-      unsubSalesReports()
+      unsubFinancialReports()
     }
   }, [user])
 
@@ -660,7 +755,7 @@ export function usePosStore(user: User | null) {
     modifierGroups,
     products,
     transactions,
-    salesReports,
+    financialReports,
     heldOrders,
     activeShift,
     pastShifts: [],
@@ -705,51 +800,18 @@ export function usePosStore(user: User | null) {
         status: 'paid',
       }
 
-      const totalCost = params.items.reduce(
-        (sum, item) => sum + (Number(item.cost) || 0) * (Number(item.quantity) || 0),
-        0
-      )
-      const grossProfit = totals.total - totals.taxAmount - totals.serviceChargeAmount - totalCost
-
       const qtyByProduct = new Map<string, number>()
       for (const item of params.items) {
         qtyByProduct.set(item.productId, (qtyByProduct.get(item.productId) ?? 0) + item.quantity)
       }
 
+      // Hanya simpan ke pesanan_orders; laporan_jualan ditulis ONLY saat Tutup Shift jika ada data pesanan
       const batch = writeBatch(firestoreDb)
       batch.set(
         doc(firestoreDb, 'stores', uid, 'pesanan_orders', txId),
         stripUndefined({
           ...newTx,
           serverCreatedAt: serverTimestamp(),
-        })
-      )
-
-      batch.set(
-        doc(firestoreDb, 'stores', uid, 'laporan_jualan', txId),
-        stripUndefined({
-          id: txId,
-          invoiceNumber,
-          createdAt,
-          serverCreatedAt: serverTimestamp(),
-          orderType: newTx.orderType,
-          tableNumber: newTx.tableNumber,
-          customerName: newTx.customerName,
-          cashierName: newTx.cashierName,
-          paymentMethod: newTx.payment.method,
-          payment: newTx.payment,
-          subtotal: newTx.subtotal,
-          discountAmount: newTx.discountAmount,
-          discountLabel: newTx.discountLabel,
-          serviceChargeRate: newTx.serviceChargeRate,
-          serviceChargeAmount: newTx.serviceChargeAmount,
-          taxRate: newTx.taxRate,
-          taxAmount: newTx.taxAmount,
-          total: newTx.total,
-          totalCost,
-          grossProfit,
-          items: newTx.items,
-          status: 'paid',
         })
       )
 
@@ -794,14 +856,6 @@ export function usePosStore(user: User | null) {
         voidedAt,
       })
 
-      if (salesReports.some((r) => r.id === txId)) {
-        batch.update(doc(firestoreDb, 'stores', uid, 'laporan_jualan', txId), {
-          status: 'void',
-          voidReason,
-          voidedAt,
-        })
-      }
-
       for (const prod of products) {
         if (!prod.trackStock) continue
         const addBack = restoreQty.get(prod.id) ?? 0
@@ -816,7 +870,7 @@ export function usePosStore(user: User | null) {
 
       await batch.commit()
     },
-    [user, transactions, salesReports, products]
+    [user, transactions, products]
   )
 
   const updateKitchenStatus = useCallback(
@@ -1102,10 +1156,166 @@ export function usePosStore(user: User | null) {
     [settings.cashierName]
   )
 
-  const closeShiftAndReset = useCallback(async () => {
-    if (!user) return
-    await deleteUserTransactions(user.uid)
-  }, [user, deleteUserTransactions])
+  const closeShiftAndReset = useCallback(
+    async (actualDrawerCash?: number) => {
+      if (!user) return
+      const uid = user.uid
+
+      const [ordersSnap, holdsSnap] = await Promise.all([
+        getDocs(collection(firestoreDb, 'stores', uid, 'pesanan_orders')),
+        getDocs(collection(firestoreDb, 'stores', uid, 'kasir_holds')),
+      ])
+
+      const shiftOrders = ordersSnap.docs
+        .map((d) => normalizeTransaction(d.id, d.data() as Record<string, unknown>))
+        .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+
+      // Hanya tulis ke subcollection stores/{uid}/laporan_jualan jika sudah ada data pesanan di riwayat
+      if (shiftOrders.length > 0) {
+        const paidOrders = shiftOrders.filter((t) => t.status === 'paid')
+        const now = new Date()
+        const closedAt = now.toISOString()
+        const pad2 = (n: number) => String(n).padStart(2, '0')
+        const reportNumber = `LAP-${now.getFullYear()}${pad2(now.getMonth() + 1)}${pad2(
+          now.getDate()
+        )}-${pad2(now.getHours())}${pad2(now.getMinutes())}${pad2(now.getSeconds())}`
+        const reportId = `lap-${now.getTime()}-${Math.random().toString(36).slice(2, 6)}`
+
+        let subtotal = 0
+        let totalDiscount = 0
+        let totalServiceCharge = 0
+        let totalTax = 0
+        let totalRevenue = 0
+        let totalCost = 0
+        let totalItemsSold = 0
+        let cashSales = 0
+        let qrisSales = 0
+        let cardSales = 0
+        let splitSales = 0
+        let drawerCashSales = 0
+        const topItemMap = new Map<string, FinancialReportTopItem>()
+
+        for (const tx of paidOrders) {
+          subtotal += Math.max(0, Math.round(Number(tx.subtotal) || 0))
+          totalDiscount += Math.max(0, Math.round(Number(tx.discountAmount) || 0))
+          totalServiceCharge += Math.max(0, Math.round(Number(tx.serviceChargeAmount) || 0))
+          totalTax += Math.max(0, Math.round(Number(tx.taxAmount) || 0))
+          const txTotal = Math.max(0, Math.round(Number(tx.total) || 0))
+          totalRevenue += txTotal
+
+          const method = tx.payment.method
+          if (method === 'cash') {
+            cashSales += txTotal
+            drawerCashSales += txTotal
+          } else if (method === 'qris') {
+            qrisSales += txTotal
+          } else if (method === 'card') {
+            cardSales += txTotal
+          } else if (method === 'split') {
+            splitSales += txTotal
+            drawerCashSales += Math.max(0, Math.round(Number(tx.payment.cashPart) || 0))
+          }
+
+          for (const item of tx.items) {
+            const qty = Math.max(0, Math.round(Number(item.quantity) || 0))
+            const unitPrice = Math.max(0, Math.round(Number(item.unitPrice) || 0))
+            const unitCost = Math.max(0, Math.round(Number(item.cost) || 0))
+            totalItemsSold += qty
+            totalCost += unitCost * qty
+            const key = item.productId || item.name
+            const prev = topItemMap.get(key) ?? { name: item.name, qty: 0, revenue: 0 }
+            prev.qty += qty
+            prev.revenue += unitPrice * qty
+            topItemMap.set(key, prev)
+          }
+        }
+
+        const grossProfit = Math.round(totalRevenue - totalTax - totalServiceCharge - totalCost)
+        const openingCash = Math.max(0, Math.round(activeShift.openingCash || 0))
+        const cashIn = activeShift.movements
+          .filter((m) => m.type === 'in')
+          .reduce((s, m) => s + Math.max(0, Math.round(Number(m.amount) || 0)), 0)
+        const cashOut = activeShift.movements
+          .filter((m) => m.type === 'out')
+          .reduce((s, m) => s + Math.max(0, Math.round(Number(m.amount) || 0)), 0)
+        const expectedDrawerCash = Math.round(openingCash + drawerCashSales + cashIn - cashOut)
+        const countedActualCash =
+          actualDrawerCash !== undefined && Number.isFinite(actualDrawerCash)
+            ? Math.max(0, Math.round(actualDrawerCash))
+            : expectedDrawerCash
+
+        const reportPayload = stripUndefined({
+          id: reportId,
+          reportNumber,
+          openedAt: toIsoString(activeShift.openedAt, closedAt),
+          closedAt,
+          cashierName: (settings.cashierName || storeProfile?.namaToko || '').trim().slice(0, 100),
+          namaToko: ((storeProfile?.namaToko || settings.storeName || '').trim() || 'Toko').slice(
+            0,
+            100
+          ),
+          totalTransactions: shiftOrders.length,
+          paidCount: paidOrders.length,
+          voidCount: shiftOrders.length - paidOrders.length,
+          totalItemsSold,
+          subtotal,
+          totalDiscount,
+          totalServiceCharge,
+          totalTax,
+          totalRevenue,
+          totalCost,
+          grossProfit,
+          cashSales,
+          qrisSales,
+          cardSales,
+          splitSales,
+          openingCash,
+          cashIn,
+          cashOut,
+          expectedDrawerCash,
+          actualDrawerCash: countedActualCash,
+          topItems: Array.from(topItemMap.values())
+            .sort((a, b) => b.qty - a.qty || b.revenue - a.revenue)
+            .slice(0, 20)
+            .map((item) => ({
+              name: (item.name || 'Menu').slice(0, 120),
+              qty: item.qty,
+              revenue: item.revenue,
+            })),
+          invoices: shiftOrders.slice(0, 500).map((tx) => ({
+            invoiceNumber: (tx.invoiceNumber || tx.id || 'INV').slice(0, 40),
+            createdAt: toIsoString(tx.createdAt, closedAt),
+            paymentMethod: tx.payment.method,
+            total: Math.max(0, Math.round(Number(tx.total) || 0)),
+            status: tx.status,
+          })),
+          serverCreatedAt: serverTimestamp(),
+        })
+
+        await setDoc(doc(firestoreDb, 'stores', uid, 'laporan_jualan', reportId), reportPayload)
+      }
+
+      // Reset pesanan aktif & pesanan ditahan kembali ke 0%, tanpa menghapus laporan_jualan atau menu
+      const refs = [...ordersSnap.docs, ...holdsSnap.docs].map((d) => d.ref)
+      for (let i = 0; i < refs.length; i += 450) {
+        const batch = writeBatch(firestoreDb)
+        refs.slice(i, i + 450).forEach((ref) => batch.delete(ref))
+        await batch.commit()
+      }
+
+      const fresh = resetLocalShift(uid, settings.cashierName)
+      setActiveShift(fresh)
+    },
+    [user, activeShift, settings.cashierName, settings.storeName, storeProfile]
+  )
+
+  const deleteFinancialReport = useCallback(
+    async (reportId: string) => {
+      if (!user) return
+      await deleteDoc(doc(firestoreDb, 'stores', user.uid, 'laporan_jualan', reportId))
+    },
+    [user]
+  )
 
   const clearTransactionsOnly = useCallback(async () => {
     if (!user) return
@@ -1125,7 +1335,6 @@ export function usePosStore(user: User | null) {
 
       const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = []
       const existingTxIds = new Set(transactions.map((t) => t.id))
-      const existingReportIds = new Set(salesReports.map((r) => r.id))
 
       for (const cat of nextDb.categories ?? []) {
         const hasCreatedAt = categoryCreatedAtRef.current.get(cat.id) ?? false
@@ -1202,48 +1411,6 @@ export function usePosStore(user: User | null) {
             )
           )
         }
-        if (!existingReportIds.has(tx.id)) {
-          const totalCost = tx.items.reduce(
-            (sum, i) => sum + (Number(i.cost) || 0) * (Number(i.quantity) || 0),
-            0
-          )
-          const subtotal = Number(tx.subtotal) || 0
-          const discountAmount = Number(tx.discountAmount) || 0
-          const serviceChargeAmount = Number(tx.serviceChargeAmount) || 0
-          const taxAmount = Number(tx.taxAmount) || 0
-          const total = Number(tx.total) || 0
-          ops.push((batch) =>
-            batch.set(
-              doc(firestoreDb, 'stores', uid, 'laporan_jualan', tx.id),
-              stripUndefined({
-                id: tx.id,
-                invoiceNumber: tx.invoiceNumber,
-                createdAt: tx.createdAt,
-                serverCreatedAt: serverTimestamp(),
-                orderType: tx.orderType,
-                tableNumber: tx.tableNumber ?? '',
-                customerName: tx.customerName ?? '',
-                cashierName: tx.cashierName ?? '',
-                paymentMethod: tx.payment?.method ?? 'cash',
-                payment: tx.payment,
-                subtotal,
-                discountAmount,
-                discountLabel: tx.discountLabel,
-                serviceChargeRate: Number(tx.serviceChargeRate) || 0,
-                serviceChargeAmount,
-                taxRate: Number(tx.taxRate) || 0,
-                taxAmount,
-                total,
-                totalCost,
-                grossProfit: total - taxAmount - serviceChargeAmount - totalCost,
-                items: tx.items,
-                status: tx.status ?? 'paid',
-                voidReason: tx.voidReason,
-                voidedAt: tx.voidedAt,
-              })
-            )
-          )
-        }
       }
 
       for (let i = 0; i < ops.length; i += 400) {
@@ -1252,7 +1419,7 @@ export function usePosStore(user: User | null) {
         await batch.commit()
       }
     },
-    [user, transactions, salesReports, buildProductPayload]
+    [user, transactions, buildProductPayload]
   )
 
   return {
@@ -1277,6 +1444,7 @@ export function usePosStore(user: User | null) {
     updateSettings,
     addCashMovement,
     closeShiftAndReset,
+    deleteFinancialReport,
     clearTransactionsOnly,
     importDatabase,
   }

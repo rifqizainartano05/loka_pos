@@ -8,7 +8,7 @@ interface ShiftDrawerModalProps {
   transactions: Transaction[]
   onClose: () => void
   onAddMovement: (type: 'in' | 'out', amount: number, reason: string) => Promise<void>
-  onCloseShift: () => Promise<void> | void
+  onCloseShift: (actualDrawerCash?: number) => Promise<void> | void
 }
 
 export function ShiftDrawerModal({
@@ -73,14 +73,18 @@ export function ShiftDrawerModal({
   const handleCloseShift = async (e: React.FormEvent) => {
     e.preventDefault()
     if (closing) return
+    const countedCash =
+      actualCashStr.trim() !== ''
+        ? Math.max(0, Number(actualCashStr.replace(/\D/g, '')) || 0)
+        : expectedDrawerCash
     setCloseError('')
     setClosing(true)
     try {
-      await onCloseShift()
+      await onCloseShift(countedCash)
       setShowCloseForm(false)
       onClose()
     } catch {
-      setCloseError('Gagal menutup shift & mereset data. Periksa koneksi internet Anda.')
+      setCloseError('Gagal menutup shift & menyimpan rekap. Periksa koneksi internet Anda.')
       setClosing(false)
     }
   }
@@ -260,7 +264,21 @@ export function ShiftDrawerModal({
                 Rekap & Tutup Shift Saat Ini
               </div>
               <div className="p-3 rounded-[9px] bg-[#FEF2F2] border border-[#FECACA] text-[12px] leading-relaxed text-[#991B1B]">
-                Menutup shift akan mereset data riwayat pesanan, antrean, pesanan ditahan, dan laporan kas kembali ke <strong>0%</strong> (menu &amp; pengaturan tetap tersimpan), lalu mengeluarkan akun secara otomatis.
+                {transactions.length > 0 ? (
+                  <>
+                    Menutup shift akan mengirim 1 rekap laporan keuangan ({transactions.length}{' '}
+                    pesanan) ke Firestore <code className="font-mono">laporan_jualan</code>, mereset
+                    data riwayat pesanan, antrean, &amp; pesanan ditahan kembali ke{' '}
+                    <strong>0%</strong> (menu tetap tersimpan), lalu mengeluarkan akun secara otomatis.
+                  </>
+                ) : (
+                  <>
+                    Belum ada riwayat pesanan pada shift ini, sehingga{' '}
+                    <strong>tidak ada laporan kosong yang dikirim</strong> ke Firestore{' '}
+                    <code className="font-mono">laporan_jualan</code>. Menu &amp; pengaturan tetap
+                    tersimpan dan akun akan keluar secara otomatis.
+                  </>
+                )}
               </div>
               <div>
                 <label className="block text-[12px] font-semibold text-[#52524E] mb-1">
@@ -272,7 +290,6 @@ export function ShiftDrawerModal({
                   value={actualCashStr !== '' ? formatNumber(Number(actualCashStr)) : ''}
                   onChange={(e) => setActualCashStr(e.target.value.replace(/\D/g, ''))}
                   placeholder={String(expectedDrawerCash)}
-                  required
                   className="w-full px-3.5 py-2.5 rounded-[9px] border border-[#E4E4E0] bg-white text-[16px] font-bold tabular-nums focus:outline-none focus:border-[#111111]"
                 />
               </div>

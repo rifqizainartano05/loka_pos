@@ -1,8 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   Check,
+  Clock,
   Download,
+  FileText,
   ImagePlus,
+  Info,
   QrCode,
   Save,
   Settings,
@@ -25,6 +28,7 @@ import { TactileCheckbox } from './TactileCheckbox'
 interface ReportsSettingsViewProps {
   db: PosDatabase
   onUpdateSettings: (partial: Partial<StoreSettings>) => Promise<void>
+  onDeleteFinancialReport: (reportId: string) => Promise<void>
   onClearTransactions: () => Promise<void>
   onImportDatabase: (nextDb: PosDatabase) => Promise<void>
 }
@@ -32,6 +36,7 @@ interface ReportsSettingsViewProps {
 export function ReportsSettingsView({
   db,
   onUpdateSettings,
+  onDeleteFinancialReport,
   onClearTransactions,
   onImportDatabase,
 }: ReportsSettingsViewProps) {
@@ -43,6 +48,8 @@ export function ReportsSettingsView({
   const [settingsError, setSettingsError] = useState('')
   const [importError, setImportError] = useState('')
   const [clearingTx, setClearingTx] = useState(false)
+  const [deletingReportId, setDeletingReportId] = useState<string | null>(null)
+  const [reportError, setReportError] = useState('')
   const [qrisUploadMsg, setQrisUploadMsg] = useState('')
   const fileInputRef = useRef<HTMLInputElement>(null)
   const qrisFileInputRef = useRef<HTMLInputElement>(null)
@@ -57,17 +64,17 @@ export function ReportsSettingsView({
     setTablesInput(db.settings.tables.join(', '))
   }, [db.settings])
 
-  const scopedReports = useMemo(() => {
+  const scopedOrders = useMemo(() => {
     const today = new Date()
-    return db.salesReports.filter((r) => {
-      if (period === 'today') return isSameLocalDay(r.createdAt, today)
+    return db.transactions.filter((t) => {
+      if (period === 'today') return isSameLocalDay(t.createdAt, today)
       return true
     })
-  }, [db.salesReports, period])
+  }, [db.transactions, period])
 
-  const paidReports = useMemo(
-    () => scopedReports.filter((r) => r.status === 'paid'),
-    [scopedReports]
+  const paidOrders = useMemo(
+    () => scopedOrders.filter((t) => t.status === 'paid'),
+    [scopedOrders]
   )
 
   const metrics = useMemo(() => {
@@ -91,25 +98,29 @@ export function ReportsSettingsView({
       count: 0,
     }))
 
-    for (const r of paidReports) {
-      const txTotal = Number(r.total) || 0
-      const txDiscount = Number(r.discountAmount) || 0
-      const txService = Number(r.serviceChargeAmount) || 0
-      const txTax = Number(r.taxAmount) || 0
+    for (const t of paidOrders) {
+      const txTotal = Number(t.total) || 0
+      const txDiscount = Number(t.discountAmount) || 0
+      const txService = Number(t.serviceChargeAmount) || 0
+      const txTax = Number(t.taxAmount) || 0
+      const txCost = (t.items ?? []).reduce(
+        (sum, item) => sum + (Number(item.cost) || 0) * (Number(item.quantity) || 0),
+        0
+      )
 
       revenue += txTotal
       totalDiscount += txDiscount
       totalServiceCharge += txService
       totalTax += txTax
-      totalCost += Number(r.totalCost) || 0
+      totalCost += txCost
 
-      const method = r.paymentMethod ?? r.payment?.method
+      const method = t.payment?.method
       if (method && method in byPayment) {
         byPayment[method].count += 1
         byPayment[method].total += txTotal
       }
 
-      const d = new Date(r.createdAt)
+      const d = new Date(t.createdAt)
       if (!Number.isNaN(d.getTime())) {
         const h = d.getHours()
         const bucket = hourBuckets[h]
@@ -119,7 +130,7 @@ export function ReportsSettingsView({
         }
       }
 
-      for (const item of r.items ?? []) {
+      for (const item of t.items ?? []) {
         const qty = Number(item.quantity) || 0
         const unitPrice = Number(item.unitPrice) || 0
         const key = item.productId || item.name
@@ -137,8 +148,8 @@ export function ReportsSettingsView({
 
     const netSalesBeforeTax = revenue - totalTax - totalServiceCharge
     const grossProfit = netSalesBeforeTax - totalCost
-    const aov = paidReports.length > 0 ? Math.round(revenue / paidReports.length) : 0
-    const voidCount = scopedReports.filter((t) => t.status === 'void').length
+    const aov = paidOrders.length > 0 ? Math.round(revenue / paidOrders.length) : 0
+    const voidCount = scopedOrders.filter((t) => t.status === 'void').length
 
     const topItems = Array.from(itemMap.values())
       .sort((a, b) => b.qty - a.qty || b.revenue - a.revenue)
@@ -153,24 +164,35 @@ export function ReportsSettingsView({
       totalDiscount,
       totalServiceCharge,
       totalTax,
-      paidCount: paidReports.length,
+      paidCount: paidOrders.length,
       voidCount,
       byPayment,
       topItems,
       hourBuckets,
       maxHourly,
     }
-  }, [paidReports, scopedReports])
+  }, [paidOrders, scopedOrders])
 
   const activeShiftCashSales = useMemo(() => {
-    return db.salesReports
+    return db.transactions
       .filter((t) => t.status === 'paid')
       .reduce((sum, t) => {
         if (t.payment.method === 'cash') return sum + (Number(t.total) || 0)
         if (t.payment.method === 'split') return sum + (Number(t.payment.cashPart) || 0)
         return sum
       }, 0)
-  }, [db.salesReports])
+  }, [db.transactions])
+
+  const archiveSummary = useMemo(() => {
+    return db.financialReports.reduce(
+      (acc, r) => ({
+        revenue: acc.revenue + (Number(r.totalRevenue) || 0),
+        grossProfit: acc.grossProfit + (Number(r.grossProfit) || 0),
+        paidCount: acc.paidCount + (Number(r.paidCount) || 0),
+      }),
+      { revenue: 0, grossProfit: 0, paidCount: 0 }
+    )
+  }, [db.financialReports])
 
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -271,12 +293,44 @@ export function ReportsSettingsView({
 
           <button
             type="button"
-            onClick={() => exportTransactionsToCsv(scopedReports)}
+            onClick={() => exportTransactionsToCsv(scopedOrders)}
             className="px-3.5 py-2 rounded-[9px] border border-[#E4E4E0] bg-white hover:border-[#111111] text-[12.5px] font-semibold text-[#111111] flex items-center gap-1.5 cursor-pointer transition-colors"
           >
             <Download className="w-3.5 h-3.5" />
             Export CSV
           </button>
+        </div>
+      </div>
+
+      {/* Sync status banner explaining manual Tutup Shift archiving */}
+      <div
+        className={`p-3.5 rounded-[12px] border flex items-start gap-2.5 text-[12.5px] leading-relaxed ${
+          db.transactions.length > 0
+            ? 'border-[#FDE68A] bg-[#FFFBEB] text-[#92400E]'
+            : 'border-[#E4E4E0] bg-white text-[#52524E]'
+        }`}
+      >
+        <Info className="w-4 h-4 shrink-0 mt-0.5" />
+        <div className="min-w-0">
+          {db.transactions.length > 0 ? (
+            <>
+              Terdapat <strong>{db.transactions.length} pesanan aktif</strong> pada shift ini.
+              Totalan di atas dihitung real-time dari riwayat pesanan dan{' '}
+              <strong>belum masuk ke Firestore</strong> subcollection{' '}
+              <code className="font-mono text-[11px] bg-white/80 px-1 rounded">laporan_jualan</code>
+              . Klik menu <strong>Laci Kas → Tutup Shift</strong> untuk merekap dan menyimpan 1
+              dokumen laporan keuangan ke Firestore.
+            </>
+          ) : (
+            <>
+              Belum ada riwayat pesanan pada shift berjalan. Selama riwayat pesanan masih kosong,{' '}
+              <strong>tidak ada data kosong yang dikirim</strong> ke Firestore subcollection{' '}
+              <code className="font-mono text-[11px] bg-[#F2F2EF] px-1 rounded">
+                laporan_jualan
+              </code>{' '}
+              (termasuk saat Tutup Shift).
+            </>
+          )}
         </div>
       </div>
 
@@ -432,13 +486,13 @@ export function ReportsSettingsView({
 
           <div className="mt-5 pt-4 border-t border-[#EFECE8] space-y-2">
             <div className="text-[12px] font-bold text-[#64645F]">
-              Ringkasan Laporan Jualan (Firestore)
+              Ringkasan Shift Berjalan (Pesanan)
             </div>
             <div className="p-3 rounded-[10px] border border-[#E8E8E4] bg-[#FAFAF8] space-y-1 text-[12px]">
               <div className="flex justify-between gap-2">
-                <span className="text-[#64645F]">Total Data Laporan</span>
+                <span className="text-[#64645F]">Pesanan Shift Aktif</span>
                 <span className="font-semibold text-[#111111] tabular-nums">
-                  {db.salesReports.length} transaksi
+                  {db.transactions.length} pesanan
                 </span>
               </div>
               <div className="flex justify-between gap-2">
@@ -448,40 +502,245 @@ export function ReportsSettingsView({
                 </span>
               </div>
               <div className="flex justify-between gap-2">
-                <span className="text-[#64645F]">Penjualan Tunai (Laporan Jualan)</span>
+                <span className="text-[#64645F]">Penjualan Tunai Berjalan</span>
                 <span className="font-bold text-[#0F7B47] tabular-nums">
                   {formatIDR(activeShiftCashSales)}
                 </span>
               </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-[#64645F]">Arsip Firestore (laporan_jualan)</span>
+                <span className="font-semibold text-[#111111] tabular-nums">
+                  {db.financialReports.length} laporan
+                </span>
+              </div>
             </div>
           </div>
-
-          {false && db.pastShifts.length > 0 && (
-            <div className="mt-5 pt-4 border-t border-[#EFECE8] space-y-2">
-              <div className="text-[12px] font-bold text-[#64645F]">
-                Riwayat Tutup Shift Terakhir
-              </div>
-              {db.pastShifts.slice(0, 3).map((s) => (
-                <div
-                  key={s.id}
-                  className="p-3 rounded-[10px] border border-[#E8E8E4] bg-[#FAFAF8] flex items-center justify-between text-[12px]"
-                >
-                  <div>
-                    <div className="font-semibold text-[#111111]">
-                      {s.cashierName || 'Shift Selesai'}
-                    </div>
-                    <div className="text-[11px] text-[#8A8A84]">
-                      Tutup: {s.closedAt ? formatDateTime(s.closedAt) : '-'}
-                    </div>
-                  </div>
-                  <div className="font-bold text-[#111111] tabular-nums">
-                    {formatIDR(s.closingCashActual ?? 0)}
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
         </div>
+      </div>
+
+      {/* Arsip Laporan Keuangan (Firestore laporan_jualan — saved ONLY via Tutup Shift when orders exist) */}
+      <div className="p-5 rounded-[14px] border border-[#E8E8E4] bg-white space-y-4 shadow-[0_1px_3px_rgba(0,0,0,0.03)]">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#EFECE8] pb-3">
+          <div className="min-w-0">
+            <h3 className="text-[14.5px] font-bold text-[#111111] flex items-center gap-2">
+              <FileText className="w-4 h-4 text-[#D94625] shrink-0" />
+              Arsip Laporan Keuangan (Firestore)
+            </h3>
+            <p className="text-[12px] text-[#787872] mt-0.5">
+              Direkap ke subcollection{' '}
+              <code className="font-mono text-[11px] bg-[#F2F2EF] px-1 rounded">
+                stores/{'{uid}'}/laporan_jualan
+              </code>{' '}
+              hanya saat tombol <strong>Tutup Shift</strong> diklik dan terdapat riwayat pesanan.
+            </p>
+          </div>
+          <span className="px-2.5 py-1 rounded-full bg-[#F2F2EF] text-[12px] font-bold text-[#111111] tabular-nums">
+            {db.financialReports.length} laporan
+          </span>
+        </div>
+
+        {reportError && (
+          <div className="p-3 rounded-[9px] bg-[#FEF2F2] border border-[#FECACA] text-[12px] font-medium text-[#DC2626]">
+            {reportError}
+          </div>
+        )}
+
+        {db.financialReports.length > 0 && (
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="p-3 rounded-[10px] bg-[#FAFAF8] border border-[#E8E8E4]">
+              <div className="text-[11px] font-semibold text-[#787872]">
+                Akumulasi Omzet Arsip
+              </div>
+              <div className="text-[16px] font-extrabold text-[#111111] tabular-nums mt-0.5">
+                {formatIDR(archiveSummary.revenue)}
+              </div>
+            </div>
+            <div className="p-3 rounded-[10px] bg-[#FAFAF8] border border-[#E8E8E4]">
+              <div className="text-[11px] font-semibold text-[#787872]">
+                Akumulasi Laba Kotor
+              </div>
+              <div className="text-[16px] font-extrabold text-[#0F7B47] tabular-nums mt-0.5">
+                {formatIDR(archiveSummary.grossProfit)}
+              </div>
+            </div>
+            <div className="p-3 rounded-[10px] bg-[#FAFAF8] border border-[#E8E8E4]">
+              <div className="text-[11px] font-semibold text-[#787872]">
+                Total Transaksi Lunas
+              </div>
+              <div className="text-[16px] font-extrabold text-[#111111] tabular-nums mt-0.5">
+                {archiveSummary.paidCount} struk
+              </div>
+            </div>
+          </div>
+        )}
+
+        {db.financialReports.length === 0 ? (
+          <div className="p-6 rounded-[12px] border border-dashed border-[#E4E4E0] bg-[#FAFAF8] text-center space-y-1">
+            <div className="text-[13.5px] font-semibold text-[#111111]">
+              Belum ada arsip laporan keuangan di Firestore
+            </div>
+            <p className="text-[12px] text-[#787872] max-w-xl mx-auto">
+              Laporan keuangan baru akan tercatat ke Firestore setelah Anda menyelesaikan pesanan di
+              kasir dan mengklik <strong>Laci Kas → Tutup Shift</strong>.
+            </p>
+          </div>
+        ) : (
+          <div className="space-y-3">
+            {db.financialReports.map((rep) => {
+              const cashDiff = rep.actualDrawerCash - rep.expectedDrawerCash
+              return (
+                <div
+                  key={rep.id}
+                  className="p-4 rounded-[12px] border border-[#E8E8E4] bg-[#FAFAF8] space-y-3"
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="space-y-0.5 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono text-[12px] font-bold px-2 py-0.5 rounded bg-[#111111] text-white">
+                          {rep.reportNumber}
+                        </span>
+                        <span className="text-[13px] font-bold text-[#111111]">
+                          {rep.namaToko || 'Toko'}
+                        </span>
+                        {rep.cashierName && (
+                          <span className="text-[12px] text-[#64645F]">
+                            · Kasir: {rep.cashierName}
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[11.5px] text-[#787872] flex items-center gap-1.5">
+                        <Clock className="w-3.5 h-3.5 shrink-0" />
+                        <span>
+                          {formatDateTime(rep.openedAt)} → {formatDateTime(rep.closedAt)}
+                        </span>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={deletingReportId === rep.id}
+                      onClick={async () => {
+                        if (
+                          deletingReportId ||
+                          !window.confirm(
+                            `Hapus arsip laporan keuangan ${rep.reportNumber} dari Firestore?`
+                          )
+                        ) {
+                          return
+                        }
+                        setReportError('')
+                        setDeletingReportId(rep.id)
+                        try {
+                          await onDeleteFinancialReport(rep.id)
+                        } catch (err) {
+                          setReportError(
+                            err instanceof Error
+                              ? err.message
+                              : 'Gagal menghapus arsip laporan keuangan.'
+                          )
+                        } finally {
+                          setDeletingReportId(null)
+                        }
+                      }}
+                      className="px-2.5 py-1.5 rounded-[8px] border border-[#FECACA] bg-white hover:bg-[#FEF2F2] text-[#DC2626] text-[11.5px] font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      {deletingReportId === rep.id ? 'Menghapus...' : 'Hapus'}
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                    <div className="p-2.5 rounded-[9px] bg-white border border-[#E8E8E4]">
+                      <div className="text-[11px] text-[#787872]">Total Omzet</div>
+                      <div className="text-[14px] font-extrabold text-[#111111] tabular-nums">
+                        {formatIDR(rep.totalRevenue)}
+                      </div>
+                      <div className="text-[10.5px] text-[#8A8A84] tabular-nums">
+                        Subtotal: {formatIDR(rep.subtotal)}
+                      </div>
+                    </div>
+                    <div className="p-2.5 rounded-[9px] bg-white border border-[#E8E8E4]">
+                      <div className="text-[11px] text-[#787872]">Laba Kotor</div>
+                      <div className="text-[14px] font-extrabold text-[#0F7B47] tabular-nums">
+                        {formatIDR(rep.grossProfit)}
+                      </div>
+                      <div className="text-[10.5px] text-[#8A8A84] tabular-nums">
+                        HPP: {formatIDR(rep.totalCost)}
+                      </div>
+                    </div>
+                    <div className="p-2.5 rounded-[9px] bg-white border border-[#E8E8E4]">
+                      <div className="text-[11px] text-[#787872]">Transaksi</div>
+                      <div className="text-[14px] font-extrabold text-[#111111] tabular-nums">
+                        {rep.paidCount} lunas
+                      </div>
+                      <div className="text-[10.5px] text-[#8A8A84] tabular-nums">
+                        {rep.voidCount} void · {rep.totalItemsSold} item
+                      </div>
+                    </div>
+                    <div className="p-2.5 rounded-[9px] bg-white border border-[#E8E8E4]">
+                      <div className="text-[11px] text-[#787872]">Kas Aktual Laci</div>
+                      <div className="text-[14px] font-extrabold text-[#111111] tabular-nums">
+                        {formatIDR(rep.actualDrawerCash)}
+                      </div>
+                      <div
+                        className={`text-[10.5px] font-medium tabular-nums ${
+                          cashDiff === 0
+                            ? 'text-[#0F7B47]'
+                            : cashDiff > 0
+                              ? 'text-[#0284C7]'
+                              : 'text-[#DC2626]'
+                        }`}
+                      >
+                        Selisih: {cashDiff >= 0 ? '+' : ''}
+                        {formatIDR(cashDiff)}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11.5px] text-[#52524E] pt-1">
+                    <span>
+                      Tunai: <strong className="tabular-nums">{formatIDR(rep.cashSales)}</strong>
+                    </span>
+                    <span>
+                      QRIS: <strong className="tabular-nums">{formatIDR(rep.qrisSales)}</strong>
+                    </span>
+                    <span>
+                      Kartu: <strong className="tabular-nums">{formatIDR(rep.cardSales)}</strong>
+                    </span>
+                    <span>
+                      Split: <strong className="tabular-nums">{formatIDR(rep.splitSales)}</strong>
+                    </span>
+                    <span>
+                      Pajak: <strong className="tabular-nums">{formatIDR(rep.totalTax)}</strong>
+                    </span>
+                    <span>
+                      Service:{' '}
+                      <strong className="tabular-nums">{formatIDR(rep.totalServiceCharge)}</strong>
+                    </span>
+                    <span>
+                      Diskon:{' '}
+                      <strong className="tabular-nums">{formatIDR(rep.totalDiscount)}</strong>
+                    </span>
+                  </div>
+
+                  {rep.topItems.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-[#EFECE8]">
+                      <span className="text-[11px] font-semibold text-[#787872]">Menu Terlaris:</span>
+                      {rep.topItems.slice(0, 5).map((item, idx) => (
+                        <span
+                          key={`${rep.id}-item-${idx}`}
+                          className="px-2 py-0.5 rounded bg-white border border-[#E8E8E4] text-[11px] font-medium text-[#111111]"
+                        >
+                          {item.name} ({item.qty}x)
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )
+            })}
+          </div>
+        )}
       </div>
 
       {/* Store & Tax Settings + Data Backup */}
@@ -773,7 +1032,7 @@ export function ReportsSettingsView({
               Cadangan & Sinkronisasi Firestore
             </h3>
             <p className="text-[13px] text-[#64645F] leading-relaxed">
-              Seluruh data toko &amp; transaksi tersimpan di Cloud Firestore (<code className="font-mono text-[11px] bg-[#F2F2EF] px-1.5 py-0.5 rounded">stores/{'{uid}'}</code> untuk data akun toko) beserta subcollection terpisah: <code className="font-mono text-[11px] bg-[#F2F2EF] px-1 rounded">menu_categories</code>, <code className="font-mono text-[11px] bg-[#F2F2EF] px-1 rounded">menu_products</code>, <code className="font-mono text-[11px] bg-[#F2F2EF] px-1 rounded">kasir_holds</code>, <code className="font-mono text-[11px] bg-[#F2F2EF] px-1 rounded">pesanan_orders</code>, dan <code className="font-mono text-[11px] bg-[#F2F2EF] px-1 rounded">laporan_jualan</code>. Pengaturan &amp; laci kas disimpan lokal di browser.
+              Seluruh data toko &amp; transaksi tersimpan di Cloud Firestore (<code className="font-mono text-[11px] bg-[#F2F2EF] px-1.5 py-0.5 rounded">stores/{'{uid}'}</code> untuk data akun toko) beserta subcollection terpisah: <code className="font-mono text-[11px] bg-[#F2F2EF] px-1 rounded">menu_categories</code>, <code className="font-mono text-[11px] bg-[#F2F2EF] px-1 rounded">menu_products</code>, <code className="font-mono text-[11px] bg-[#F2F2EF] px-1 rounded">kasir_holds</code>, <code className="font-mono text-[11px] bg-[#F2F2EF] px-1 rounded">pesanan_orders</code>, dan <code className="font-mono text-[11px] bg-[#F2F2EF] px-1 rounded">laporan_jualan</code> (khusus rekap Tutup Shift jika ada pesanan). Pengaturan &amp; laci kas disimpan lokal di browser.
             </p>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">

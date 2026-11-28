@@ -153,30 +153,49 @@ export interface StoreSettings {
   qrisImageFallback?: string
 }
 
-export interface SalesReportEntry {
-  id: string
+export interface FinancialReportTopItem {
+  name: string
+  qty: number
+  revenue: number
+}
+
+export interface FinancialReportInvoice {
   invoiceNumber: string
   createdAt: string
-  orderType: OrderType
-  tableNumber: string
-  customerName: string
-  cashierName: string
   paymentMethod: PaymentMethod
-  payment: PaymentBreakdown
-  subtotal: number
-  discountAmount: number
-  discountLabel?: string
-  serviceChargeRate: number
-  serviceChargeAmount: number
-  taxRate: number
-  taxAmount: number
   total: number
+  status: TransactionStatus
+}
+
+export interface FinancialReport {
+  id: string
+  reportNumber: string
+  openedAt: string
+  closedAt: string
+  cashierName: string
+  namaToko: string
+  totalTransactions: number
+  paidCount: number
+  voidCount: number
+  totalItemsSold: number
+  subtotal: number
+  totalDiscount: number
+  totalServiceCharge: number
+  totalTax: number
+  totalRevenue: number
   totalCost: number
   grossProfit: number
-  items: CartItem[]
-  status: TransactionStatus
-  voidReason?: string
-  voidedAt?: string
+  cashSales: number
+  qrisSales: number
+  cardSales: number
+  splitSales: number
+  openingCash: number
+  cashIn: number
+  cashOut: number
+  expectedDrawerCash: number
+  actualDrawerCash: number
+  topItems: FinancialReportTopItem[]
+  invoices: FinancialReportInvoice[]
 }
 
 export interface PosDatabase {
@@ -185,7 +204,7 @@ export interface PosDatabase {
   modifierGroups: ModifierGroup[]
   products: Product[]
   transactions: Transaction[]
-  salesReports: SalesReportEntry[]
+  financialReports: FinancialReport[]
   heldOrders: HeldOrder[]
   activeShift: ShiftSession
   pastShifts: ShiftSession[]
