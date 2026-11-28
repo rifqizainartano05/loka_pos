@@ -179,13 +179,6 @@ export interface SalesReportEntry {
   voidedAt?: string
 }
 
-export interface StoreAccountProfile {
-  ownerUid: string
-  namaToko: string
-  email: string
-  passwordPolicyVerified: boolean
-}
-
 export interface PosDatabase {
   settings: StoreSettings
   categories: Category[]

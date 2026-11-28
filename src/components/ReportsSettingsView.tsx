@@ -773,7 +773,7 @@ export function ReportsSettingsView({
               Cadangan & Sinkronisasi Firestore
             </h3>
             <p className="text-[13px] text-[#64645F] leading-relaxed">
-              Seluruh data transaksi &amp; katalog tersimpan di Cloud Firestore (<code className="font-mono text-[11px] bg-[#F2F2EF] px-1.5 py-0.5 rounded">stores/{'{uid}'}</code>) dalam subcollection <code className="font-mono text-[11px] bg-[#F2F2EF] px-1 rounded">daftar_akun</code>, <code className="font-mono text-[11px] bg-[#F2F2EF] px-1 rounded">menu_products</code>, <code className="font-mono text-[11px] bg-[#F2F2EF] px-1 rounded">kasir_holds</code>, <code className="font-mono text-[11px] bg-[#F2F2EF] px-1 rounded">pesanan_orders</code>, dan <code className="font-mono text-[11px] bg-[#F2F2EF] px-1 rounded">laporan_jualan</code>. Pengaturan &amp; laci kas disimpan lokal di browser.
+              Seluruh data toko &amp; transaksi tersimpan di Cloud Firestore (<code className="font-mono text-[11px] bg-[#F2F2EF] px-1.5 py-0.5 rounded">stores/{'{uid}'}</code> untuk data akun toko) beserta subcollection terpisah: <code className="font-mono text-[11px] bg-[#F2F2EF] px-1 rounded">menu_categories</code>, <code className="font-mono text-[11px] bg-[#F2F2EF] px-1 rounded">menu_products</code>, <code className="font-mono text-[11px] bg-[#F2F2EF] px-1 rounded">kasir_holds</code>, <code className="font-mono text-[11px] bg-[#F2F2EF] px-1 rounded">pesanan_orders</code>, dan <code className="font-mono text-[11px] bg-[#F2F2EF] px-1 rounded">laporan_jualan</code>. Pengaturan &amp; laci kas disimpan lokal di browser.
             </p>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">

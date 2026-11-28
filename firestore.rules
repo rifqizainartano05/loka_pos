@@ -16,22 +16,18 @@ service cloud.firestore {
     //   - ownerUid: string (required, immutable, must equal userId / request.auth.uid)
     //   - namaToko: string (required, 2..80 chars, no < > \ { }, non-blank)
     //   - email: string (required, valid email <= 254 chars; matches auth token email if present)
-    //   - createdAt: timestamp (required, immutable, == request.time on create)
-    //   - updatedAt: timestamp (required, == request.time on create and update)
-    //   - displayName: string (optional legacy field on update only, 0..120 chars)
-    //   - phoneNumber: string (optional legacy field on update only, 0..32 chars)
-    //   - ownerName: string (optional legacy field on update only, 0..120 chars)
-    //   - namaPemilik: string (optional legacy field on update only, 0..120 chars)
-    //
-    // Subcollection: stores/{userId}/daftar_akun
-    // Document ID: 'profil' (canonical singleton account registration profile)
-    // Fields:
-    //   - ownerUid: string (required, immutable, must equal userId / request.auth.uid)
-    //   - namaToko: string (required, 2..80 chars, no < > \ { }, non-blank)
-    //   - email: string (required, valid email <= 254 chars; matches auth token email if present)
     //   - passwordPolicyVerified: bool (required, must equal true)
     //   - createdAt: timestamp (required, immutable, == request.time on create)
     //   - updatedAt: timestamp (required, == request.time on create and update)
+    //   - displayName: string (optional legacy migration field on update only if already present, 0..120 chars)
+    //   - phoneNumber: string (optional legacy migration field on update only if already present, 0..120 chars)
+    //   - ownerName: string (optional legacy migration field on update only if already present, 0..120 chars)
+    //   - namaPemilik: string (optional legacy migration field on update only if already present, 0..120 chars)
+    //
+    // Obsolete Legacy Cleanup-Only Subcollections (no create/update allowed; owner read/delete only):
+    //   - stores/{userId}/daftar_akun/{docId}
+    //   - stores/{userId}/laporan_settings/{docId}
+    //   - stores/{userId}/laporan_shifts/{shiftId}
     //
     // Subcollection: stores/{userId}/menu_categories
     // Document ID: {categoryId}
@@ -369,34 +365,12 @@ service cloud.firestore {
 
     function isValidStore(data, userId) {
       let d = data;
-      return hasRequiredFields([
-          'ownerUid', 'namaToko', 'email', 'createdAt', 'updatedAt'
+      return d.keys().hasAll([
+          'ownerUid', 'namaToko', 'email', 'passwordPolicyVerified', 'createdAt', 'updatedAt'
         ]) &&
-        hasOnlyAllowedFields([
-          'ownerUid', 'namaToko', 'email', 'createdAt', 'updatedAt',
+        d.keys().hasOnly([
+          'ownerUid', 'namaToko', 'email', 'passwordPolicyVerified', 'createdAt', 'updatedAt',
           'displayName', 'phoneNumber', 'ownerName', 'namaPemilik'
-        ]) &&
-        d.ownerUid is string &&
-        d.ownerUid == userId &&
-        d.ownerUid == request.auth.uid &&
-        isValidStoreName(d.namaToko) &&
-        isValidStoreEmail(d.email) &&
-        isValidOptionalString('displayName', 0, 120) &&
-        isValidOptionalString('phoneNumber', 0, 32) &&
-        isValidOptionalString('ownerName', 0, 120) &&
-        isValidOptionalString('namaPemilik', 0, 120) &&
-        d.createdAt is timestamp &&
-        d.updatedAt is timestamp &&
-        d.updatedAt == request.time;
-    }
-
-    function isValidAccountRegistration(data, userId) {
-      let d = data;
-      return hasRequiredFields([
-          'ownerUid', 'namaToko', 'email', 'passwordPolicyVerified', 'createdAt', 'updatedAt'
-        ]) &&
-        hasOnlyAllowedFields([
-          'ownerUid', 'namaToko', 'email', 'passwordPolicyVerified', 'createdAt', 'updatedAt'
         ]) &&
         d.ownerUid is string &&
         d.ownerUid == userId &&
@@ -405,9 +379,28 @@ service cloud.firestore {
         isValidStoreEmail(d.email) &&
         d.passwordPolicyVerified is bool &&
         d.passwordPolicyVerified == true &&
+        (!('displayName' in d) || isValidString(d.displayName, 0, 120)) &&
+        (!('phoneNumber' in d) || isValidString(d.phoneNumber, 0, 120)) &&
+        (!('ownerName' in d) || isValidString(d.ownerName, 0, 120)) &&
+        (!('namaPemilik' in d) || isValidString(d.namaPemilik, 0, 120)) &&
         d.createdAt is timestamp &&
         d.updatedAt is timestamp &&
         d.updatedAt == request.time;
+    }
+
+    function isValidStoreMigrationFields() {
+      let req = request.resource.data;
+      let res = resource.data;
+      return hasOnlyAllowedFields([
+          'ownerUid', 'namaToko', 'email', 'passwordPolicyVerified', 'createdAt', 'updatedAt'
+        ]) ||
+        (
+          res.keys().hasAny(['displayName', 'phoneNumber', 'ownerName', 'namaPemilik']) &&
+          (!('displayName' in req) || ('displayName' in res && isValidString(req.displayName, 0, 120))) &&
+          (!('phoneNumber' in req) || ('phoneNumber' in res && isValidString(req.phoneNumber, 0, 120))) &&
+          (!('ownerName' in req) || ('ownerName' in res && isValidString(req.ownerName, 0, 120))) &&
+          (!('namaPemilik' in req) || ('namaPemilik' in res && isValidString(req.namaPemilik, 0, 120)))
+        );
     }
 
     function isValidCategory(data, categoryId) {
@@ -666,30 +659,31 @@ service cloud.firestore {
       allow create: if isOwner(userId) &&
         ownerUidUnchanged(userId) &&
         hasOnlyAllowedFields([
-          'ownerUid', 'namaToko', 'email', 'createdAt', 'updatedAt'
+          'ownerUid', 'namaToko', 'email', 'passwordPolicyVerified', 'createdAt', 'updatedAt'
         ]) &&
         isValidStore(request.resource.data, userId) &&
         request.resource.data.createdAt == request.time;
       allow update: if isOwner(userId) &&
         ownerUidNotModified() &&
+        areImmutableFieldsUnchanged(['ownerUid', 'createdAt']) &&
         isValidStore(request.resource.data, userId) &&
-        areImmutableFieldsUnchanged(['ownerUid', 'createdAt']);
+        isValidStoreMigrationFields();
       allow delete: if false;
 
-      // Account Registration Profile (Canonical singleton document 'profil')
+      // Obsolete legacy subcollections (owner read/delete only for client auto-cleanup; create/update denied)
       match /daftar_akun/{docId} {
-        allow read: if isOwner(userId);
-        allow create: if isOwner(userId) &&
-          docId == 'profil' &&
-          ownerUidUnchanged(userId) &&
-          isValidAccountRegistration(request.resource.data, userId) &&
-          request.resource.data.createdAt == request.time;
-        allow update: if isOwner(userId) &&
-          docId == 'profil' &&
-          ownerUidNotModified() &&
-          isValidAccountRegistration(request.resource.data, userId) &&
-          areImmutableFieldsUnchanged(['ownerUid', 'createdAt']);
-        allow delete: if false;
+        allow read, delete: if isOwner(userId);
+        allow create, update: if false;
+      }
+
+      match /laporan_settings/{docId} {
+        allow read, delete: if isOwner(userId);
+        allow create, update: if false;
+      }
+
+      match /laporan_shifts/{shiftId} {
+        allow read, delete: if isOwner(userId);
+        allow create, update: if false;
       }
 
       // Page: Menu & Stok — Categories

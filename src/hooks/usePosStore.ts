@@ -33,7 +33,6 @@ import type {
   SalesReportEntry,
   SelectedModifier,
   ShiftSession,
-  StoreAccountProfile,
   StoreSettings,
   Transaction,
 } from '../types'
@@ -360,14 +359,21 @@ export interface StoreProfile {
   ownerUid?: string
   namaToko?: string
   email?: string
+  passwordPolicyVerified?: boolean
   displayName?: string
   ownerName?: string
   namaPemilik?: string
 }
 
+const LEGACY_SEEDED_CATEGORY_IDS = new Set([
+  'cat-coffee',
+  'cat-noncoffee',
+  'cat-food',
+  'cat-pastry',
+])
+
 export function usePosStore(user: User | null) {
   const [storeProfile, setStoreProfile] = useState<StoreProfile | null>(null)
-  const [accountProfile, setAccountProfile] = useState<StoreAccountProfile | null>(null)
   const [settings, setSettings] = useState<StoreSettings>({ ...DEFAULT_STORE_SETTINGS })
   const [activeShift, setActiveShift] = useState<ShiftSession>(() => createFreshLocalShift())
   const [categories, setCategories] = useState<Category[]>([])
@@ -387,7 +393,6 @@ export function usePosStore(user: User | null) {
       setLoading(false)
       setFirestoreError('')
       setStoreProfile(null)
-      setAccountProfile(null)
       setSettings({ ...DEFAULT_STORE_SETTINGS })
       setActiveShift(createFreshLocalShift())
       setCategories([])
@@ -404,13 +409,48 @@ export function usePosStore(user: User | null) {
     let cancelled = false
     const uid = user.uid
     const storeRef = doc(firestoreDb, 'stores', uid)
-    const accountDocRef = doc(firestoreDb, 'stores', uid, 'daftar_akun', 'profil')
 
     const initialSettings = loadLocalSettings(uid)
     setSettings(initialSettings)
     setActiveShift(loadLocalShift(uid, initialSettings.cashierName))
     setLoading(true)
     setFirestoreError('')
+
+    const cleanupLegacyData = async () => {
+      try {
+        const [oldAccountSnap, oldSettingsSnap, oldShiftsSnap, catSnap, prodSnap] =
+          await Promise.all([
+            getDocs(collection(firestoreDb, 'stores', uid, 'daftar_akun')),
+            getDocs(collection(firestoreDb, 'stores', uid, 'laporan_settings')),
+            getDocs(collection(firestoreDb, 'stores', uid, 'laporan_shifts')),
+            getDocs(collection(firestoreDb, 'stores', uid, 'menu_categories')),
+            getDocs(collection(firestoreDb, 'stores', uid, 'menu_products')),
+          ])
+
+        const usedCatIds = new Set(
+          prodSnap.docs
+            .map((d) => (d.data() as { categoryId?: string }).categoryId)
+            .filter((id): id is string => Boolean(id))
+        )
+
+        const refsToDelete = [
+          ...oldAccountSnap.docs.map((d) => d.ref),
+          ...oldSettingsSnap.docs.map((d) => d.ref),
+          ...oldShiftsSnap.docs.map((d) => d.ref),
+          ...catSnap.docs
+            .filter((d) => LEGACY_SEEDED_CATEGORY_IDS.has(d.id) && !usedCatIds.has(d.id))
+            .map((d) => d.ref),
+        ]
+
+        for (let i = 0; i < refsToDelete.length; i += 450) {
+          const batch = writeBatch(firestoreDb)
+          refsToDelete.slice(i, i + 450).forEach((ref) => batch.delete(ref))
+          await batch.commit()
+        }
+      } catch {
+        // Ignore cleanup errors cleanly
+      }
+    }
 
     const bootstrapStore = async () => {
       let currentStep = 'init'
@@ -438,49 +478,36 @@ export function usePosStore(user: User | null) {
             ownerUid: uid,
             namaToko: safeNamaToko,
             email: safeEmail,
+            passwordPolicyVerified: true,
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           })
         } else {
           const existing = storeSnap.data() as StoreProfile
           const existingName =
-            existing.namaToko?.trim() || existing.displayName?.trim() || existing.ownerName?.trim() || ''
+            existing.namaToko?.trim() ||
+            existing.ownerName?.trim() ||
+            existing.namaPemilik?.trim() ||
+            existing.displayName?.trim() ||
+            ''
           const nextName = pendingName ? safeNamaToko : existingName || safeNamaToko
           const nextEmail = safeEmail || (existing.email ?? '').trim().toLowerCase()
           if (
             nextName !== (existing.namaToko ?? '') ||
-            nextEmail !== (existing.email ?? '')
+            nextEmail !== (existing.email ?? '') ||
+            existing.passwordPolicyVerified !== true
           ) {
             currentStep = 'store:update'
             await updateDoc(storeRef, {
               namaToko: nextName,
               email: nextEmail,
+              passwordPolicyVerified: true,
               updatedAt: serverTimestamp(),
             })
           }
         }
 
-        // Single registration subcollection: stores/{uid}/daftar_akun/profil
-        currentStep = 'daftar_akun:get'
-        const accountSnap = await getDoc(accountDocRef)
-        if (!accountSnap.exists()) {
-          currentStep = 'daftar_akun:set'
-          await setDoc(accountDocRef, {
-            ownerUid: uid,
-            namaToko: safeNamaToko,
-            email: safeEmail,
-            passwordPolicyVerified: true,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          })
-        } else if (pendingName) {
-          currentStep = 'daftar_akun:update'
-          await updateDoc(accountDocRef, {
-            namaToko: safeNamaToko,
-            email: safeEmail,
-            updatedAt: serverTimestamp(),
-          })
-        }
+        await cleanupLegacyData()
       } catch (err) {
         console.error('[Loka POS Firestore]', currentStep, err)
         if (!cancelled) {
@@ -513,19 +540,7 @@ export function usePosStore(user: User | null) {
       }
     )
 
-    const unsubAccount = onSnapshot(
-      accountDocRef,
-      (snap) => {
-        if (snap.exists()) {
-          setAccountProfile(snap.data() as StoreAccountProfile)
-        }
-      },
-      (err) => {
-        reportListenError('daftar_akun', err)
-      }
-    )
-
-    // Halaman Menu & Stok subcollections
+    // Halaman Menu & Stok subcollections (menu_categories & menu_products terpisah di bawah stores/{uid})
     const unsubCategories = onSnapshot(
       collection(firestoreDb, 'stores', uid, 'menu_categories'),
       (snap) => {
@@ -620,7 +635,6 @@ export function usePosStore(user: User | null) {
     return () => {
       cancelled = true
       unsubStore()
-      unsubAccount()
       unsubCategories()
       unsubModifiers()
       unsubProducts()
@@ -631,13 +645,11 @@ export function usePosStore(user: User | null) {
   }, [user])
 
   const ownerName =
-    accountProfile?.namaToko?.trim() ||
     storeProfile?.namaToko?.trim() ||
     storeProfile?.ownerName?.trim() ||
     storeProfile?.namaPemilik?.trim() ||
     storeProfile?.displayName?.trim() ||
     user?.displayName?.trim() ||
-    accountProfile?.email?.trim() ||
     storeProfile?.email?.trim() ||
     user?.email?.trim() ||
     ''
