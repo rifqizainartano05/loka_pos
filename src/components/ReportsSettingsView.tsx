@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { Clock, Download, FileText, Info, Trash2 } from 'lucide-react'
+import { Download, Info } from 'lucide-react'
 import type { PosDatabase } from '../types'
 import {
   exportTransactionsToCsv,
@@ -11,16 +11,10 @@ import {
 
 interface ReportsSettingsViewProps {
   db: PosDatabase
-  onDeleteFinancialReport: (reportId: string) => Promise<void>
 }
 
-export function ReportsSettingsView({
-  db,
-  onDeleteFinancialReport,
-}: ReportsSettingsViewProps) {
+export function ReportsSettingsView({ db }: ReportsSettingsViewProps) {
   const [period, setPeriod] = useState<'today' | 'all'>('today')
-  const [deletingReportId, setDeletingReportId] = useState<string | null>(null)
-  const [reportError, setReportError] = useState('')
 
   const scopedOrders = useMemo(() => {
     const today = new Date()
@@ -141,17 +135,6 @@ export function ReportsSettingsView({
       }, 0)
   }, [db.transactions])
 
-  const archiveSummary = useMemo(() => {
-    return db.financialReports.reduce(
-      (acc, r) => ({
-        revenue: acc.revenue + (Number(r.totalRevenue) || 0),
-        grossProfit: acc.grossProfit + (Number(r.grossProfit) || 0),
-        paidCount: acc.paidCount + (Number(r.paidCount) || 0),
-      }),
-      { revenue: 0, grossProfit: 0, paidCount: 0 }
-    )
-  }, [db.financialReports])
-
   return (
     <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-6 bg-[#F5F5F3]">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -214,20 +197,13 @@ export function ReportsSettingsView({
           {db.transactions.length > 0 ? (
             <>
               Terdapat <strong>{db.transactions.length} pesanan aktif</strong> pada shift ini.
-              Totalan di atas dihitung real-time dari riwayat pesanan dan{' '}
-              <strong>belum masuk ke Firestore</strong> subcollection{' '}
-              <code className="font-mono text-[11px] bg-white/80 px-1 rounded">laporan_jualan</code>
-              . Klik menu <strong>Laci Kas → Tutup Shift</strong> untuk merekap dan menyimpan 1
-              dokumen laporan keuangan ke Firestore.
+              Total penjualan di atas dihitung langsung dari riwayat pesanan dan baru direkap ke
+              laporan keuangan ketika Anda mengklik <strong>Laci Kas → Tutup Shift</strong>.
             </>
           ) : (
             <>
-              Belum ada riwayat pesanan pada shift berjalan. Selama riwayat pesanan masih kosong,{' '}
-              <strong>tidak ada data kosong yang dikirim</strong> ke Firestore subcollection{' '}
-              <code className="font-mono text-[11px] bg-[#F2F2EF] px-1 rounded">
-                laporan_jualan
-              </code>{' '}
-              (termasuk saat Tutup Shift).
+              Belum ada riwayat pesanan pada shift berjalan. Ringkasan laporan akan otomatis
+              terisi setelah transaksi pertama selesai.
             </>
           )}
         </div>
@@ -406,240 +382,9 @@ export function ReportsSettingsView({
                   {formatIDR(activeShiftCashSales)}
                 </span>
               </div>
-              <div className="flex justify-between gap-2">
-                <span className="text-[#64645F]">Arsip Firestore (laporan_jualan)</span>
-                <span className="font-semibold text-[#111111] tabular-nums">
-                  {db.financialReports.length} laporan
-                </span>
-              </div>
             </div>
           </div>
         </div>
-      </div>
-
-      {/* Arsip Laporan Keuangan (Firestore laporan_jualan — saved ONLY via Tutup Shift when orders exist) */}
-      <div className="p-5 rounded-[14px] border border-[#E8E8E4] bg-white space-y-4 shadow-[0_1px_3px_rgba(0,0,0,0.03)]">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#EFECE8] pb-3">
-          <div className="min-w-0">
-            <h3 className="text-[14.5px] font-bold text-[#111111] flex items-center gap-2">
-              <FileText className="w-4 h-4 text-[#D94625] shrink-0" />
-              Arsip Laporan Keuangan (Firestore)
-            </h3>
-            <p className="text-[12px] text-[#787872] mt-0.5">
-              Direkap ke subcollection{' '}
-              <code className="font-mono text-[11px] bg-[#F2F2EF] px-1 rounded">
-                stores/{'{uid}'}/laporan_jualan
-              </code>{' '}
-              hanya saat tombol <strong>Tutup Shift</strong> diklik dan terdapat riwayat pesanan.
-            </p>
-          </div>
-          <span className="px-2.5 py-1 rounded-full bg-[#F2F2EF] text-[12px] font-bold text-[#111111] tabular-nums">
-            {db.financialReports.length} laporan
-          </span>
-        </div>
-
-        {reportError && (
-          <div className="p-3 rounded-[9px] bg-[#FEF2F2] border border-[#FECACA] text-[12px] font-medium text-[#DC2626]">
-            {reportError}
-          </div>
-        )}
-
-        {db.financialReports.length > 0 && (
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div className="p-3 rounded-[10px] bg-[#FAFAF8] border border-[#E8E8E4]">
-              <div className="text-[11px] font-semibold text-[#787872]">
-                Akumulasi Omzet Arsip
-              </div>
-              <div className="text-[16px] font-extrabold text-[#111111] tabular-nums mt-0.5">
-                {formatIDR(archiveSummary.revenue)}
-              </div>
-            </div>
-            <div className="p-3 rounded-[10px] bg-[#FAFAF8] border border-[#E8E8E4]">
-              <div className="text-[11px] font-semibold text-[#787872]">
-                Akumulasi Laba Kotor
-              </div>
-              <div className="text-[16px] font-extrabold text-[#0F7B47] tabular-nums mt-0.5">
-                {formatIDR(archiveSummary.grossProfit)}
-              </div>
-            </div>
-            <div className="p-3 rounded-[10px] bg-[#FAFAF8] border border-[#E8E8E4]">
-              <div className="text-[11px] font-semibold text-[#787872]">
-                Total Transaksi Lunas
-              </div>
-              <div className="text-[16px] font-extrabold text-[#111111] tabular-nums mt-0.5">
-                {archiveSummary.paidCount} struk
-              </div>
-            </div>
-          </div>
-        )}
-
-        {db.financialReports.length === 0 ? (
-          <div className="p-6 rounded-[12px] border border-dashed border-[#E4E4E0] bg-[#FAFAF8] text-center space-y-1">
-            <div className="text-[13.5px] font-semibold text-[#111111]">
-              Belum ada arsip laporan keuangan di Firestore
-            </div>
-            <p className="text-[12px] text-[#787872] max-w-xl mx-auto">
-              Laporan keuangan baru akan tercatat ke Firestore setelah Anda menyelesaikan pesanan di
-              kasir dan mengklik <strong>Laci Kas → Tutup Shift</strong>.
-            </p>
-          </div>
-        ) : (
-          <div className="space-y-3">
-            {db.financialReports.map((rep) => {
-              const cashDiff = rep.actualDrawerCash - rep.expectedDrawerCash
-              return (
-                <div
-                  key={rep.id}
-                  className="p-4 rounded-[12px] border border-[#E8E8E4] bg-[#FAFAF8] space-y-3"
-                >
-                  <div className="flex flex-wrap items-start justify-between gap-2">
-                    <div className="space-y-0.5 min-w-0">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-mono text-[12px] font-bold px-2 py-0.5 rounded bg-[#111111] text-white">
-                          {rep.reportNumber}
-                        </span>
-                        <span className="text-[13px] font-bold text-[#111111]">
-                          {rep.namaToko || 'Toko'}
-                        </span>
-                        {rep.cashierName && (
-                          <span className="text-[12px] text-[#64645F]">
-                            · Kasir: {rep.cashierName}
-                          </span>
-                        )}
-                      </div>
-                      <div className="text-[11.5px] text-[#787872] flex items-center gap-1.5">
-                        <Clock className="w-3.5 h-3.5 shrink-0" />
-                        <span>
-                          {formatDateTime(rep.openedAt)} → {formatDateTime(rep.closedAt)}
-                        </span>
-                      </div>
-                    </div>
-
-                    <button
-                      type="button"
-                      disabled={deletingReportId === rep.id}
-                      onClick={async () => {
-                        if (
-                          deletingReportId ||
-                          !window.confirm(
-                            `Hapus arsip laporan keuangan ${rep.reportNumber} dari Firestore?`
-                          )
-                        ) {
-                          return
-                        }
-                        setReportError('')
-                        setDeletingReportId(rep.id)
-                        try {
-                          await onDeleteFinancialReport(rep.id)
-                        } catch (err) {
-                          setReportError(
-                            err instanceof Error
-                              ? err.message
-                              : 'Gagal menghapus arsip laporan keuangan.'
-                          )
-                        } finally {
-                          setDeletingReportId(null)
-                        }
-                      }}
-                      className="px-2.5 py-1.5 rounded-[8px] border border-[#FECACA] bg-white hover:bg-[#FEF2F2] text-[#DC2626] text-[11.5px] font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-50"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      {deletingReportId === rep.id ? 'Menghapus...' : 'Hapus'}
-                    </button>
-                  </div>
-
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                    <div className="p-2.5 rounded-[9px] bg-white border border-[#E8E8E4]">
-                      <div className="text-[11px] text-[#787872]">Total Omzet</div>
-                      <div className="text-[14px] font-extrabold text-[#111111] tabular-nums">
-                        {formatIDR(rep.totalRevenue)}
-                      </div>
-                      <div className="text-[10.5px] text-[#8A8A84] tabular-nums">
-                        Subtotal: {formatIDR(rep.subtotal)}
-                      </div>
-                    </div>
-                    <div className="p-2.5 rounded-[9px] bg-white border border-[#E8E8E4]">
-                      <div className="text-[11px] text-[#787872]">Laba Kotor</div>
-                      <div className="text-[14px] font-extrabold text-[#0F7B47] tabular-nums">
-                        {formatIDR(rep.grossProfit)}
-                      </div>
-                      <div className="text-[10.5px] text-[#8A8A84] tabular-nums">
-                        HPP: {formatIDR(rep.totalCost)}
-                      </div>
-                    </div>
-                    <div className="p-2.5 rounded-[9px] bg-white border border-[#E8E8E4]">
-                      <div className="text-[11px] text-[#787872]">Transaksi</div>
-                      <div className="text-[14px] font-extrabold text-[#111111] tabular-nums">
-                        {rep.paidCount} lunas
-                      </div>
-                      <div className="text-[10.5px] text-[#8A8A84] tabular-nums">
-                        {rep.voidCount} void · {rep.totalItemsSold} item
-                      </div>
-                    </div>
-                    <div className="p-2.5 rounded-[9px] bg-white border border-[#E8E8E4]">
-                      <div className="text-[11px] text-[#787872]">Kas Aktual Laci</div>
-                      <div className="text-[14px] font-extrabold text-[#111111] tabular-nums">
-                        {formatIDR(rep.actualDrawerCash)}
-                      </div>
-                      <div
-                        className={`text-[10.5px] font-medium tabular-nums ${
-                          cashDiff === 0
-                            ? 'text-[#0F7B47]'
-                            : cashDiff > 0
-                              ? 'text-[#0284C7]'
-                              : 'text-[#DC2626]'
-                        }`}
-                      >
-                        Selisih: {cashDiff >= 0 ? '+' : ''}
-                        {formatIDR(cashDiff)}
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11.5px] text-[#52524E] pt-1">
-                    <span>
-                      Tunai: <strong className="tabular-nums">{formatIDR(rep.cashSales)}</strong>
-                    </span>
-                    <span>
-                      QRIS: <strong className="tabular-nums">{formatIDR(rep.qrisSales)}</strong>
-                    </span>
-                    <span>
-                      Kartu: <strong className="tabular-nums">{formatIDR(rep.cardSales)}</strong>
-                    </span>
-                    <span>
-                      Split: <strong className="tabular-nums">{formatIDR(rep.splitSales)}</strong>
-                    </span>
-                    <span>
-                      Pajak: <strong className="tabular-nums">{formatIDR(rep.totalTax)}</strong>
-                    </span>
-                    <span>
-                      Service:{' '}
-                      <strong className="tabular-nums">{formatIDR(rep.totalServiceCharge)}</strong>
-                    </span>
-                    <span>
-                      Diskon:{' '}
-                      <strong className="tabular-nums">{formatIDR(rep.totalDiscount)}</strong>
-                    </span>
-                  </div>
-
-                  {rep.topItems.length > 0 && (
-                    <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-[#EFECE8]">
-                      <span className="text-[11px] font-semibold text-[#787872]">Menu Terlaris:</span>
-                      {rep.topItems.slice(0, 5).map((item, idx) => (
-                        <span
-                          key={`${rep.id}-item-${idx}`}
-                          className="px-2 py-0.5 rounded bg-white border border-[#E8E8E4] text-[11px] font-medium text-[#111111]"
-                        >
-                          {item.name} ({item.qty}x)
-                        </span>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              )
-            })}
-          </div>
-        )}
       </div>
     </div>
   )

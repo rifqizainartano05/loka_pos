@@ -266,17 +266,16 @@ export function ShiftDrawerModal({
               <div className="p-3 rounded-[9px] bg-[#FEF2F2] border border-[#FECACA] text-[12px] leading-relaxed text-[#991B1B]">
                 {transactions.length > 0 ? (
                   <>
-                    Menutup shift akan mengirim 1 rekap laporan keuangan ({transactions.length}{' '}
-                    pesanan) ke Firestore <code className="font-mono">laporan_jualan</code>, mereset
-                    data riwayat pesanan, antrean, &amp; pesanan ditahan kembali ke{' '}
-                    <strong>0%</strong> (menu tetap tersimpan), lalu mengeluarkan akun secara otomatis.
+                    Menutup shift akan merekap laporan keuangan ({transactions.length} pesanan),
+                    mereset data riwayat pesanan, antrean, &amp; pesanan ditahan kembali ke{' '}
+                    <strong>0%</strong> (menu &amp; pengaturan tetap tersimpan), lalu mengeluarkan
+                    akun secara otomatis.
                   </>
                 ) : (
                   <>
                     Belum ada riwayat pesanan pada shift ini, sehingga{' '}
-                    <strong>tidak ada laporan kosong yang dikirim</strong> ke Firestore{' '}
-                    <code className="font-mono">laporan_jualan</code>. Menu &amp; pengaturan tetap
-                    tersimpan dan akun akan keluar secara otomatis.
+                    <strong>tidak ada laporan kosong yang dikirim</strong>. Menu &amp; pengaturan
+                    tetap tersimpan dan akun akan keluar secara otomatis.
                   </>
                 )}
               </div>

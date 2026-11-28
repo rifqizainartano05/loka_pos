@@ -86,7 +86,6 @@ export function App() {
     updateSettings,
     addCashMovement,
     closeShiftAndReset,
-    deleteFinancialReport,
   } = usePosStore(user)
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('pos')
@@ -514,13 +513,7 @@ export function App() {
             )}
 
             {activeTab === 'reports' && (
-              <ReportsSettingsView
-                db={db}
-                onDeleteFinancialReport={async (reportId) => {
-                  await deleteFinancialReport(reportId)
-                  notify('Arsip laporan keuangan dihapus dari Firestore.')
-                }}
-              />
+              <ReportsSettingsView db={db} />
             )}
 
             {activeTab === 'settings' && (

@@ -64,11 +64,7 @@ export function SettingsView({ settings, onUpdateSettings }: SettingsViewProps) 
               Pengaturan Toko, Pajak &amp; Meja
             </h2>
             <p className="text-[12.5px] text-[#787872]">
-              Tersimpan terpisah di Cloud Firestore subcollection{' '}
-              <code className="font-mono text-[11px] bg-[#E8E8E4] px-1.5 py-0.5 rounded">
-                stores/{'{uid}'}/pengaturan_toko
-              </code>
-              .
+              Kelola identitas toko, tarif pajak, biaya layanan, daftar meja, dan QRIS toko.
             </p>
           </div>
           {savedNotice && (
