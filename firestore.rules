@@ -43,28 +43,28 @@ service cloud.firestore {
     // Subcollection: stores/{userId}/menu_categories
     // Document ID: {categoryId}
     // Fields:
-    //   - id: string (required, immutable, == categoryId, 1..64 chars)
+    //   - id: string (required, immutable when present, == categoryId, 1..64 chars)
     //   - name: string (required, 1..60 chars)
     //   - accent: string (required, hex color #RGB or #RRGGBB)
     //   - sortOrder: number (required, 0..10000)
-    //   - createdAt: timestamp (required, immutable, == request.time on create)
+    //   - createdAt: timestamp (required on create == request.time, immutable on update if already present; optional/backfillable as request.time on update for legacy/manual docs)
     //
     // Subcollection: stores/{userId}/menu_modifiers
     // Document ID: {groupId}
     // Fields:
-    //   - id: string (required, immutable, == groupId, 1..64 chars)
+    //   - id: string (required, immutable when present, == groupId, 1..64 chars)
     //   - name: string (required, 1..80 chars)
     //   - required: bool (required)
     //   - multiSelect: bool (required)
-    //   - options: list<ModifierOption> (required, 1..30 items; options[0] validated, tail checked map)
+    //   - options: list<ModifierOption> (required, 1..30 items; options[0] and tail validated)
     //
     // Subcollection: stores/{userId}/menu_products
     // Document ID: {productId}
     // Fields:
-    //   - id: string (required, immutable, == productId, 1..64 chars)
-    //   - sku: string (required, 1..40 chars)
+    //   - id: string (required, immutable when present, == productId, 1..64 chars)
+    //   - sku: string (required, 0..40 chars)
     //   - name: string (required, 1..120 chars)
-    //   - categoryId: string (required, 1..64 chars)
+    //   - categoryId: string (required, 0..64 chars)
     //   - price: number (required, 0..100000000)
     //   - cost: number (required, 0..100000000)
     //   - available: bool (required)
@@ -72,10 +72,10 @@ service cloud.firestore {
     //   - stock: number (required, 0..1000000)
     //   - lowStockThreshold: number (required, 0..1000000)
     //   - accentColor: string (required, hex color #RGB or #RRGGBB)
-    //   - modifierGroupIds: list<string> (required, 0..20 items, [0] 1..64 chars, tail checked string)
+    //   - modifierGroupIds: list<string> (required, 0..20 items, [0] and tail 1..64 chars)
     //   - description: string (optional, 0..500 chars)
     //   - imageUrl: string (optional, '', relative /images/... path, http(s) URL <= 2048, or raster data:image/* <= 850000 chars)
-    //   - createdAt: timestamp (required, immutable, == request.time on create)
+    //   - createdAt: timestamp (required on create == request.time, immutable on update if already present; optional/backfillable as request.time on update for legacy/manual docs)
     //   - updatedAt: timestamp (required, == request.time on create and update)
     //
     // Subcollection: stores/{userId}/kasir_holds
@@ -247,9 +247,9 @@ service cloud.firestore {
       return o is map &&
         o.keys().hasAll(['id', 'label', 'priceDelta']) &&
         o.keys().hasOnly(['id', 'label', 'priceDelta']) &&
-        o.id is string &&
-        o.label is string && o.label.size() <= 80 &&
-        o.priceDelta is number && o.priceDelta >= 0;
+        isValidString(o.id, 1, 64) &&
+        isValidString(o.label, 0, 80) &&
+        isValidNumber(o.priceDelta, 0, 100000000);
     }
 
     function isValidSelectedModifier(mod) {
@@ -257,11 +257,11 @@ service cloud.firestore {
       return m is map &&
         m.keys().hasAll(['groupId', 'groupName', 'optionId', 'optionLabel', 'priceDelta']) &&
         m.keys().hasOnly(['groupId', 'groupName', 'optionId', 'optionLabel', 'priceDelta']) &&
-        m.groupId is string &&
-        m.groupName is string &&
-        m.optionId is string &&
-        m.optionLabel is string &&
-        m.priceDelta is number && m.priceDelta >= 0;
+        isValidString(m.groupId, 0, 64) &&
+        isValidString(m.groupName, 0, 80) &&
+        isValidString(m.optionId, 0, 64) &&
+        isValidString(m.optionLabel, 0, 80) &&
+        isValidNumber(m.priceDelta, 0, 100000000);
     }
 
     function isValidCartItem(item) {
@@ -275,23 +275,23 @@ service cloud.firestore {
           'cartItemId', 'productId', 'sku', 'name',
           'basePrice', 'cost', 'unitPrice', 'quantity', 'modifiers', 'note'
         ]) &&
-        x.cartItemId is string &&
-        x.productId is string &&
-        x.sku is string &&
-        x.name is string && x.name.size() <= 120 &&
-        x.basePrice is number && x.basePrice >= 0 &&
-        x.cost is number && x.cost >= 0 &&
-        x.unitPrice is number && x.unitPrice >= 0 &&
-        x.quantity is number && x.quantity >= 1 && x.quantity <= 10000 &&
+        isValidString(x.cartItemId, 0, 64) &&
+        isValidString(x.productId, 0, 64) &&
+        isValidString(x.sku, 0, 40) &&
+        isValidString(x.name, 0, 120) &&
+        isValidNumber(x.basePrice, 0, 100000000) &&
+        isValidNumber(x.cost, 0, 100000000) &&
+        isValidNumber(x.unitPrice, 0, 100000000) &&
+        isValidNumber(x.quantity, 1, 10000) &&
         x.modifiers is list && x.modifiers.size() <= 30 &&
         (
           x.modifiers.size() == 0 ||
           (
             isValidSelectedModifier(x.modifiers[0]) &&
-            (x.modifiers.size() < 2 || x.modifiers[x.modifiers.size() - 1] is map)
+            (x.modifiers.size() < 2 || isValidSelectedModifier(x.modifiers[x.modifiers.size() - 1]))
           )
         ) &&
-        x.note is string && x.note.size() <= 200;
+        isValidString(x.note, 0, 200);
     }
 
     function isValidDiscountConfig(discount) {
@@ -413,7 +413,7 @@ service cloud.firestore {
         d.tables.size() >= 1 &&
         d.tables.size() <= 100 &&
         isValidString(d.tables[0], 1, 50) &&
-        (d.tables.size() < 2 || d.tables[d.tables.size() - 1] is string) &&
+        (d.tables.size() < 2 || isValidString(d.tables[d.tables.size() - 1], 1, 50)) &&
         isValidOptionalString('qrisPayload', 0, 2000) &&
         (
           !('qrisImageFallback' in d) ||
@@ -427,14 +427,14 @@ service cloud.firestore {
 
     function isValidCategory(data, categoryId) {
       let d = data;
-      return hasRequiredFields(['id', 'name', 'accent', 'sortOrder', 'createdAt']) &&
+      return hasRequiredFields(['id', 'name', 'accent', 'sortOrder']) &&
         hasOnlyAllowedFields(['id', 'name', 'accent', 'sortOrder', 'createdAt']) &&
         isValidString(d.id, 1, 64) &&
         d.id == categoryId &&
         isValidString(d.name, 1, 60) &&
         isValidHexColor(d.accent) &&
         isValidNumber(d.sortOrder, 0, 10000) &&
-        d.createdAt is timestamp;
+        (!('createdAt' in d) || d.createdAt is timestamp);
     }
 
     function isValidModifierGroup(data, groupId) {
@@ -450,7 +450,7 @@ service cloud.firestore {
         d.options.size() >= 1 &&
         d.options.size() <= 30 &&
         isValidModifierOption(d.options[0]) &&
-        (d.options.size() < 2 || d.options[d.options.size() - 1] is map);
+        (d.options.size() < 2 || isValidModifierOption(d.options[d.options.size() - 1]));
     }
 
     function isValidProduct(data, productId) {
@@ -458,7 +458,7 @@ service cloud.firestore {
       return hasRequiredFields([
           'id', 'sku', 'name', 'categoryId', 'price', 'cost',
           'available', 'trackStock', 'stock', 'lowStockThreshold',
-          'accentColor', 'modifierGroupIds', 'createdAt', 'updatedAt'
+          'accentColor', 'modifierGroupIds', 'updatedAt'
         ]) &&
         hasOnlyAllowedFields([
           'id', 'sku', 'name', 'categoryId', 'price', 'cost',
@@ -468,9 +468,9 @@ service cloud.firestore {
         ]) &&
         isValidString(d.id, 1, 64) &&
         d.id == productId &&
-        isValidString(d.sku, 1, 40) &&
+        isValidString(d.sku, 0, 40) &&
         isValidString(d.name, 1, 120) &&
-        isValidString(d.categoryId, 1, 64) &&
+        isValidString(d.categoryId, 0, 64) &&
         isValidNumber(d.price, 0, 100000000) &&
         isValidNumber(d.cost, 0, 100000000) &&
         d.available is bool &&
@@ -483,7 +483,7 @@ service cloud.firestore {
           d.modifierGroupIds.size() == 0 ||
           (
             isValidString(d.modifierGroupIds[0], 1, 64) &&
-            (d.modifierGroupIds.size() < 2 || d.modifierGroupIds[d.modifierGroupIds.size() - 1] is string)
+            (d.modifierGroupIds.size() < 2 || isValidString(d.modifierGroupIds[d.modifierGroupIds.size() - 1], 1, 64))
           )
         ) &&
         isValidOptionalString('description', 0, 500) &&
@@ -494,7 +494,7 @@ service cloud.firestore {
           isValidRelativeImagePath(d.imageUrl) ||
           isValidRasterDataUrl(d.imageUrl, 850000)
         ) &&
-        d.createdAt is timestamp &&
+        (!('createdAt' in d) || d.createdAt is timestamp) &&
         d.updatedAt is timestamp &&
         d.updatedAt == request.time;
     }
@@ -503,9 +503,12 @@ service cloud.firestore {
       let req = request.resource.data;
       let affected = req.diff(resource.data).affectedKeys();
       return affected.hasOnly(['stock', 'available', 'trackStock', 'updatedAt']) &&
-        'stock' in req && req.stock is number && req.stock >= 0 && req.stock <= 1000000 &&
-        'available' in req && req.available is bool &&
-        'trackStock' in req && req.trackStock is bool &&
+        (!('stock' in req) || isValidNumber(req.stock, 0, 1000000)) &&
+        (!('available' in req) || req.available is bool) &&
+        (!('trackStock' in req) || req.trackStock is bool) &&
+        (!affected.hasAny(['stock']) || 'stock' in req) &&
+        (!affected.hasAny(['available']) || 'available' in req) &&
+        (!affected.hasAny(['trackStock']) || 'trackStock' in req) &&
         'updatedAt' in req && req.updatedAt == request.time;
     }
 
@@ -527,7 +530,7 @@ service cloud.firestore {
         d.customerName is string && d.customerName.size() <= 100 &&
         d.items is list && d.items.size() >= 1 && d.items.size() <= 200 &&
         isValidCartItem(d.items[0]) &&
-        (d.items.size() < 2 || d.items[d.items.size() - 1] is map) &&
+        (d.items.size() < 2 || isValidCartItem(d.items[d.items.size() - 1])) &&
         (d.discount == null || isValidDiscountConfig(d.discount)) &&
         isValidDateString(d.heldAt) &&
         d.serverCreatedAt is timestamp;
@@ -556,10 +559,10 @@ service cloud.firestore {
         d.tableNumber is string && d.tableNumber.size() <= 60 &&
         d.customerName is string && d.customerName.size() <= 100 &&
         d.cashierName is string && d.cashierName.size() <= 100 &&
-        d.shiftId is string &&
+        d.shiftId is string && d.shiftId.size() <= 64 &&
         d.items is list && d.items.size() >= 1 && d.items.size() <= 200 &&
         isValidCartItem(d.items[0]) &&
-        (d.items.size() < 2 || d.items[d.items.size() - 1] is map) &&
+        (d.items.size() < 2 || isValidCartItem(d.items[d.items.size() - 1])) &&
         d.subtotal is number && d.subtotal >= 0 &&
         d.discountAmount is number && d.discountAmount >= 0 && d.discountAmount <= d.subtotal &&
         (!('discountLabel' in d) || (d.discountLabel is string && d.discountLabel.size() <= 100)) &&
@@ -583,7 +586,7 @@ service cloud.firestore {
       let req = request.resource.data;
       let res = resource.data;
       let affected = req.diff(res).affectedKeys();
-      return res.status == 'paid' &&
+      return 'status' in res && res.status == 'paid' &&
         'status' in req &&
         'kitchenStatus' in req &&
         (
@@ -625,7 +628,7 @@ service cloud.firestore {
           d.movements.size() == 0 ||
           (
             isValidCashMovement(d.movements[0]) &&
-            (d.movements.size() < 2 || d.movements[d.movements.size() - 1] is map)
+            (d.movements.size() < 2 || isValidCashMovement(d.movements[d.movements.size() - 1]))
           )
         ) &&
         d.status in ['open', 'closed'] &&
@@ -637,7 +640,7 @@ service cloud.firestore {
       let req = request.resource.data;
       let res = resource.data;
       let affected = req.diff(res).affectedKeys();
-      return res.status == 'open' &&
+      return 'status' in res && res.status == 'open' &&
         'status' in req &&
         (
           (
@@ -652,7 +655,10 @@ service cloud.firestore {
             (
               !affected.hasAny(['movements']) ||
               (
-                req.movements.size() == res.movements.size() + 1 &&
+                (
+                  ('movements' in res && req.movements.size() == res.movements.size() + 1) ||
+                  (!('movements' in res) && req.movements.size() == 1)
+                ) &&
                 isValidCashMovement(req.movements[0])
               )
             )
@@ -704,10 +710,25 @@ service cloud.firestore {
         allow read: if isOwner(userId);
         allow create: if isOwner(userId) &&
           isValidCategory(request.resource.data, categoryId) &&
+          'createdAt' in request.resource.data &&
           request.resource.data.createdAt == request.time;
         allow update: if isOwner(userId) &&
           isValidCategory(request.resource.data, categoryId) &&
-          areImmutableFieldsUnchanged(['id', 'createdAt']);
+          (!('id' in resource.data) || areImmutableFieldsUnchanged(['id'])) &&
+          (
+            (
+              'createdAt' in resource.data &&
+              areImmutableFieldsUnchanged(['createdAt']) &&
+              request.resource.data.createdAt is timestamp
+            ) ||
+            (
+              !('createdAt' in resource.data) &&
+              (
+                !('createdAt' in request.resource.data) ||
+                request.resource.data.createdAt == request.time
+              )
+            )
+          );
         allow delete: if isOwner(userId);
       }
 
@@ -718,8 +739,8 @@ service cloud.firestore {
           isValidModifierGroup(request.resource.data, groupId);
         allow update: if isOwner(userId) &&
           isValidModifierGroup(request.resource.data, groupId) &&
-          areImmutableFieldsUnchanged(['id']);
-        allow delete: if false;
+          (!('id' in resource.data) || areImmutableFieldsUnchanged(['id']));
+        allow delete: if isOwner(userId);
       }
 
       // Page: Menu & Stok — Products
@@ -727,13 +748,28 @@ service cloud.firestore {
         allow read: if isOwner(userId);
         allow create: if isOwner(userId) &&
           isValidProduct(request.resource.data, productId) &&
+          'createdAt' in request.resource.data &&
           request.resource.data.createdAt == request.time;
         allow update: if isOwner(userId) &&
           (
             isValidProductStockUpdate() ||
             (
               isValidProduct(request.resource.data, productId) &&
-              areImmutableFieldsUnchanged(['id', 'createdAt'])
+              (!('id' in resource.data) || areImmutableFieldsUnchanged(['id'])) &&
+              (
+                (
+                  'createdAt' in resource.data &&
+                  areImmutableFieldsUnchanged(['createdAt']) &&
+                  request.resource.data.createdAt is timestamp
+                ) ||
+                (
+                  !('createdAt' in resource.data) &&
+                  (
+                    !('createdAt' in request.resource.data) ||
+                    request.resource.data.createdAt == request.time
+                  )
+                )
+              )
             )
           );
         allow delete: if isOwner(userId);

@@ -55,6 +55,9 @@ export function App() {
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (currentUser) => {
       setUser(currentUser)
+      if (!currentUser) {
+        setActiveTab('pos')
+      }
       setAuthReady(true)
     })
     return unsub
@@ -75,7 +78,10 @@ export function App() {
     toggleProductAvailability,
     adjustProductStock,
     addCategory,
+    updateCategory,
     deleteCategory,
+    upsertModifierGroup,
+    deleteModifierGroup,
     updateSettings,
     addCashMovement,
     closeShiftAndReset,
@@ -112,17 +118,21 @@ export function App() {
   }, [])
 
   const handleFinishQueueOrder = useCallback(
-    (tx: Transaction) => {
-      void updateKitchenStatus(tx.id, 'completed')
-      setUndoRemovedTx(tx)
-      const msg = `Pesanan ${tx.invoiceNumber} selesai & dihapus dari antrian`
-      setToast(msg)
-      setTimeout(() => {
-        setToast((prev) => (prev === msg ? null : prev))
-        setUndoRemovedTx((prev) => (prev?.id === tx.id ? null : prev))
-      }, 5000)
+    async (tx: Transaction) => {
+      try {
+        await updateKitchenStatus(tx.id, 'completed')
+        setUndoRemovedTx(tx)
+        const msg = `Pesanan ${tx.invoiceNumber} selesai & dihapus dari antrian`
+        setToast(msg)
+        setTimeout(() => {
+          setToast((prev) => (prev === msg ? null : prev))
+          setUndoRemovedTx((prev) => (prev?.id === tx.id ? null : prev))
+        }, 5000)
+      } catch {
+        notify('Gagal memperbarui status pesanan di Firestore.')
+      }
     },
-    [updateKitchenStatus]
+    [notify, updateKitchenStatus]
   )
 
   useEffect(() => {
@@ -436,8 +446,15 @@ export function App() {
               <OrdersView
                 transactions={db.transactions}
                 settings={db.settings}
-                onVoidTransaction={(id, reason) => void voidTransaction(id, reason)}
-                onFinishQueueOrder={handleFinishQueueOrder}
+                onVoidTransaction={async (id, reason) => {
+                  try {
+                    await voidTransaction(id, reason)
+                    notify('Transaksi ditandai Void di Firestore.')
+                  } catch {
+                    notify('Gagal membatalkan transaksi di Firestore.')
+                  }
+                }}
+                onFinishQueueOrder={(tx) => void handleFinishQueueOrder(tx)}
               />
             )}
 
@@ -446,25 +463,66 @@ export function App() {
                 categories={db.categories}
                 products={db.products}
                 modifierGroups={db.modifierGroups}
-                onUpsertProduct={(p) => void upsertProduct(p)}
-                onDeleteProduct={(id) => void deleteProduct(id)}
-                onToggleAvailability={(id) => void toggleProductAvailability(id)}
-                onAdjustStock={(id, d) => void adjustProductStock(id, d)}
-                onAddCategory={(n, a) => void addCategory(n, a)}
-                onDeleteCategory={(id) => void deleteCategory(id)}
+                onUpsertProduct={async (p) => {
+                  await upsertProduct(p)
+                  notify(`Menu "${p.name}" tersimpan ke Firestore & siap di Kasir.`)
+                }}
+                onDeleteProduct={async (id) => {
+                  try {
+                    await deleteProduct(id)
+                    notify('Menu dihapus dari Firestore.')
+                  } catch {
+                    notify('Gagal menghapus menu dari Firestore.')
+                  }
+                }}
+                onToggleAvailability={async (id) => {
+                  try {
+                    await toggleProductAvailability(id)
+                  } catch {
+                    notify('Gagal mengubah status menu di Firestore.')
+                  }
+                }}
+                onAdjustStock={async (id, d) => {
+                  try {
+                    await adjustProductStock(id, d)
+                  } catch {
+                    notify('Gagal mengubah stok menu di Firestore.')
+                  }
+                }}
+                onAddCategory={async (n, a) => {
+                  const created = await addCategory(n, a)
+                  if (created) notify(`Kategori "${created.name}" ditambahkan ke Firestore.`)
+                  return created
+                }}
+                onUpdateCategory={async (id, n, a) => {
+                  await updateCategory(id, n, a)
+                  notify(`Kategori "${n.trim()}" diperbarui di Firestore.`)
+                }}
+                onDeleteCategory={async (id) => {
+                  await deleteCategory(id)
+                  notify('Kategori dihapus dari Firestore.')
+                }}
+                onUpsertModifierGroup={async (g) => {
+                  await upsertModifierGroup(g)
+                  notify(`Varian "${g.name}" tersimpan ke Firestore.`)
+                }}
+                onDeleteModifierGroup={async (id) => {
+                  await deleteModifierGroup(id)
+                  notify('Varian dihapus dari Firestore.')
+                }}
               />
             )}
 
             {activeTab === 'reports' && (
               <ReportsSettingsView
                 db={db}
-                onUpdateSettings={(partial) => void updateSettings(partial)}
-                onClearTransactions={() => {
-                  void clearTransactionsOnly()
+                onUpdateSettings={updateSettings}
+                onClearTransactions={async () => {
+                  await clearTransactionsOnly()
                   notify('Riwayat transaksi berhasil dikosongkan.')
                 }}
-                onImportDatabase={(nextDb) => {
-                  void importDatabase(nextDb)
+                onImportDatabase={async (nextDb) => {
+                  await importDatabase(nextDb)
                   notify('Backup JSON berhasil diunggah ke Firestore.')
                 }}
               />
@@ -507,7 +565,7 @@ export function App() {
           shift={db.activeShift}
           transactions={db.transactions}
           onClose={() => setShowShiftModal(false)}
-          onAddMovement={(t, a, r) => void addCashMovement(t, a, r)}
+          onAddMovement={addCashMovement}
           onCloseShift={async () => {
             await closeShiftAndReset()
             resetCartState()

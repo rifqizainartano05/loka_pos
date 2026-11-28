@@ -24,9 +24,9 @@ import { TactileCheckbox } from './TactileCheckbox'
 
 interface ReportsSettingsViewProps {
   db: PosDatabase
-  onUpdateSettings: (partial: Partial<StoreSettings>) => void
-  onClearTransactions: () => void
-  onImportDatabase: (nextDb: PosDatabase) => void
+  onUpdateSettings: (partial: Partial<StoreSettings>) => Promise<void>
+  onClearTransactions: () => Promise<void>
+  onImportDatabase: (nextDb: PosDatabase) => Promise<void>
 }
 
 export function ReportsSettingsView({
@@ -38,8 +38,11 @@ export function ReportsSettingsView({
   const [period, setPeriod] = useState<'today' | 'all'>('today')
   const [settingsForm, setSettingsForm] = useState<StoreSettings>(db.settings)
   const [tablesInput, setTablesInput] = useState(db.settings.tables.join(', '))
+  const [savingSettings, setSavingSettings] = useState(false)
   const [savedNotice, setSavedNotice] = useState(false)
+  const [settingsError, setSettingsError] = useState('')
   const [importError, setImportError] = useState('')
+  const [clearingTx, setClearingTx] = useState(false)
   const [qrisUploadMsg, setQrisUploadMsg] = useState('')
   const fileInputRef = useRef<HTMLInputElement>(null)
   const qrisFileInputRef = useRef<HTMLInputElement>(null)
@@ -71,6 +74,7 @@ export function ReportsSettingsView({
     let revenue = 0
     let totalCost = 0
     let totalDiscount = 0
+    let totalServiceCharge = 0
     let totalTax = 0
 
     const byPayment: Record<'cash' | 'qris' | 'card' | 'split', { count: number; total: number }> = {
@@ -80,42 +84,59 @@ export function ReportsSettingsView({
       split: { count: 0, total: 0 },
     }
 
-    const itemMap = new Map<string, { name: string; qty: number; revenue: number }>()
-    const hourBuckets = Array.from({ length: 16 }, (_, idx) => ({
-      hour: idx + 7,
+    const itemMap = new Map<string, { key: string; name: string; qty: number; revenue: number }>()
+    const hourBuckets = Array.from({ length: 24 }, (_, hour) => ({
+      hour,
       total: 0,
       count: 0,
     }))
 
     for (const tx of paidTransactions) {
-      revenue += tx.total
-      totalDiscount += tx.discountAmount
-      totalTax += tx.taxAmount
+      const txTotal = Number(tx.total) || 0
+      const txDiscount = Number(tx.discountAmount) || 0
+      const txService = Number(tx.serviceChargeAmount) || 0
+      const txTax = Number(tx.taxAmount) || 0
 
-      byPayment[tx.payment.method].count += 1
-      byPayment[tx.payment.method].total += tx.total
+      revenue += txTotal
+      totalDiscount += txDiscount
+      totalServiceCharge += txService
+      totalTax += txTax
 
-      const h = new Date(tx.createdAt).getHours()
-      const bucket = hourBuckets.find((b) => b.hour === h)
-      if (bucket) {
-        bucket.total += tx.total
-        bucket.count += 1
+      const method = tx.payment?.method
+      if (method && method in byPayment) {
+        byPayment[method].count += 1
+        byPayment[method].total += txTotal
       }
 
-      for (const item of tx.items) {
-        totalCost += item.cost * item.quantity
-        const prev = itemMap.get(item.productId) ?? {
+      const d = new Date(tx.createdAt)
+      if (!Number.isNaN(d.getTime())) {
+        const h = d.getHours()
+        const bucket = hourBuckets[h]
+        if (bucket) {
+          bucket.total += txTotal
+          bucket.count += 1
+        }
+      }
+
+      for (const item of tx.items ?? []) {
+        const qty = Number(item.quantity) || 0
+        const cost = Number(item.cost) || 0
+        const unitPrice = Number(item.unitPrice) || 0
+        totalCost += cost * qty
+        const key = item.productId || item.name
+        const prev = itemMap.get(key) ?? {
+          key,
           name: item.name,
           qty: 0,
           revenue: 0,
         }
-        prev.qty += item.quantity
-        prev.revenue += item.unitPrice * item.quantity
-        itemMap.set(item.productId, prev)
+        prev.qty += qty
+        prev.revenue += unitPrice * qty
+        itemMap.set(key, prev)
       }
     }
 
-    const netSalesBeforeTax = revenue - totalTax
+    const netSalesBeforeTax = revenue - totalTax - totalServiceCharge
     const grossProfit = netSalesBeforeTax - totalCost
     const aov = paidTransactions.length > 0 ? Math.round(revenue / paidTransactions.length) : 0
     const voidCount = scopedTransactions.filter((t) => t.status === 'void').length
@@ -131,6 +152,7 @@ export function ReportsSettingsView({
       grossProfit,
       aov,
       totalDiscount,
+      totalServiceCharge,
       totalTax,
       paidCount: paidTransactions.length,
       voidCount,
@@ -141,18 +163,45 @@ export function ReportsSettingsView({
     }
   }, [paidTransactions, scopedTransactions])
 
-  const handleSaveSettings = (e: React.FormEvent) => {
+  const activeShiftCashSales = useMemo(() => {
+    const activeId = db.activeShift.id
+    return db.transactions
+      .filter(
+        (t) =>
+          t.status === 'paid' &&
+          (t.shiftId === activeId || t.shiftId === 'shift-pending' || !t.shiftId)
+      )
+      .reduce((sum, t) => {
+        if (t.payment.method === 'cash') return sum + (Number(t.total) || 0)
+        if (t.payment.method === 'split') return sum + (Number(t.payment.cashPart) || 0)
+        return sum
+      }, 0)
+  }, [db.activeShift.id, db.transactions])
+
+  const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault()
+    if (savingSettings) return
+    setSettingsError('')
+    setSavedNotice(false)
+    setSavingSettings(true)
     const parsedTables = tablesInput
       .split(',')
       .map((s) => s.trim())
       .filter(Boolean)
-    onUpdateSettings({
-      ...settingsForm,
-      tables: parsedTables.length > 0 ? parsedTables : ['Meja 01'],
-    })
-    setSavedNotice(true)
-    setTimeout(() => setSavedNotice(false), 2000)
+    try {
+      await onUpdateSettings({
+        ...settingsForm,
+        tables: parsedTables.length > 0 ? parsedTables : ['Meja 01'],
+      })
+      setSavedNotice(true)
+      setTimeout(() => setSavedNotice(false), 2200)
+    } catch (err) {
+      setSettingsError(
+        err instanceof Error ? err.message : 'Gagal menyimpan pengaturan ke Firestore.'
+      )
+    } finally {
+      setSavingSettings(false)
+    }
   }
 
   const handleBackupJson = () => {
@@ -178,9 +227,11 @@ export function ReportsSettingsView({
         setImportError('Format file backup JSON tidak valid.')
         return
       }
-      onImportDatabase(parsed)
-    } catch {
-      setImportError('Gagal membaca file JSON.')
+      await onImportDatabase(parsed)
+    } catch (err) {
+      setImportError(
+        err instanceof Error ? err.message : 'Gagal membaca atau mengunggah file JSON ke Firestore.'
+      )
     } finally {
       if (fileInputRef.current) fileInputRef.current.value = ''
     }
@@ -318,12 +369,12 @@ export function ReportsSettingsView({
           <div className="p-5 rounded-[14px] border border-[#E8E8E4] bg-white space-y-3 shadow-[0_1px_3px_rgba(0,0,0,0.03)]">
             <div className="flex items-center justify-between">
               <h3 className="text-[14px] font-bold text-[#111111]">
-                Distribusi Jam Ramai (07:00 – 22:00)
+                Distribusi Jam Ramai (00:00 – 23:00)
               </h3>
               <span className="text-[11.5px] text-[#8A8A84]">Omzet per jam</span>
             </div>
             <div className="overflow-x-auto pb-1">
-              <div className="h-36 min-w-[420px] sm:min-w-0 flex items-end gap-1.5 pt-4">
+              <div className="h-36 min-w-[540px] sm:min-w-0 flex items-end gap-1 pt-4">
               {metrics.hourBuckets.map((b) => {
                 const heightPct = Math.round((b.total / metrics.maxHourly) * 100)
                 return (
@@ -334,7 +385,7 @@ export function ReportsSettingsView({
                   >
                     <div className="w-full flex-1 flex items-end">
                       <div
-                        className={`w-full rounded-t-[5px] transition-all ${
+                        className={`w-full rounded-t-[4px] transition-all ${
                           b.total > 0
                             ? 'bg-[#111111] group-hover:bg-[#D94625]'
                             : 'bg-[#F2F2EF]'
@@ -342,7 +393,7 @@ export function ReportsSettingsView({
                         style={{ height: b.total > 0 ? `${Math.max(10, heightPct)}%` : '4px' }}
                       />
                     </div>
-                    <span className="text-[10px] font-medium text-[#8A8A84] tabular-nums">
+                    <span className="text-[9.5px] font-medium text-[#8A8A84] tabular-nums">
                       {String(b.hour).padStart(2, '0')}
                     </span>
                   </div>
@@ -363,7 +414,7 @@ export function ReportsSettingsView({
             <div className="divide-y divide-[#F2F2EF]">
               {metrics.topItems.map((item, index) => (
                 <div
-                  key={item.name}
+                  key={item.key}
                   className="py-2.5 flex items-center justify-between gap-2 text-[13px]"
                 >
                   <div className="flex items-center gap-2.5 min-w-0">
@@ -384,6 +435,32 @@ export function ReportsSettingsView({
               ))}
             </div>
           )}
+
+          <div className="mt-5 pt-4 border-t border-[#EFECE8] space-y-2">
+            <div className="text-[12px] font-bold text-[#64645F]">
+              Status Shift Aktif (Firestore)
+            </div>
+            <div className="p-3 rounded-[10px] border border-[#E8E8E4] bg-[#FAFAF8] space-y-1 text-[12px]">
+              <div className="flex justify-between gap-2">
+                <span className="text-[#64645F]">Kasir Shift</span>
+                <span className="font-semibold text-[#111111] truncate">
+                  {db.activeShift.cashierName || 'Shift Aktif'}
+                </span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-[#64645F]">Buka Shift</span>
+                <span className="font-medium text-[#111111] tabular-nums">
+                  {db.activeShift.id !== 'shift-pending' ? formatDateTime(db.activeShift.openedAt) : '-'}
+                </span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-[#64645F]">Penjualan Tunai Shift</span>
+                <span className="font-bold text-[#0F7B47] tabular-nums">
+                  {formatIDR(activeShiftCashSales)}
+                </span>
+              </div>
+            </div>
+          </div>
 
           {db.pastShifts.length > 0 && (
             <div className="mt-5 pt-4 border-t border-[#EFECE8] space-y-2">
@@ -678,13 +755,20 @@ export function ReportsSettingsView({
             </div>
           </div>
 
+          {settingsError && (
+            <div className="p-3 rounded-[9px] bg-[#FEF2F2] border border-[#FECACA] text-[12px] font-medium text-[#DC2626]">
+              {settingsError}
+            </div>
+          )}
+
           <div className="flex justify-end">
             <button
               type="submit"
-              className="px-5 py-2.5 rounded-[10px] bg-[#111111] hover:bg-[#27272A] text-white text-[12.5px] font-bold flex items-center gap-1.5 cursor-pointer transition-colors"
+              disabled={savingSettings}
+              className="px-5 py-2.5 rounded-[10px] bg-[#111111] hover:bg-[#27272A] text-white text-[12.5px] font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50 transition-colors"
             >
               <Save className="w-3.5 h-3.5" />
-              Simpan Pengaturan
+              {savingSettings ? 'Menyimpan...' : 'Simpan Pengaturan'}
             </button>
           </div>
         </form>
@@ -737,19 +821,32 @@ export function ReportsSettingsView({
             <div className="flex flex-wrap gap-2">
               <button
                 type="button"
-                onClick={() => {
+                disabled={clearingTx}
+                onClick={async () => {
                   if (
-                    window.confirm(
+                    clearingTx ||
+                    !window.confirm(
                       'Hapus seluruh riwayat transaksi, antrian, dan rekap shift di Firestore (menu & kategori tetap dipertahankan)?'
                     )
                   ) {
-                    onClearTransactions()
+                    return
+                  }
+                  setImportError('')
+                  setClearingTx(true)
+                  try {
+                    await onClearTransactions()
+                  } catch (err) {
+                    setImportError(
+                      err instanceof Error ? err.message : 'Gagal mengosongkan transaksi di Firestore.'
+                    )
+                  } finally {
+                    setClearingTx(false)
                   }
                 }}
-                className="px-3.5 py-2 rounded-[9px] border border-[#FECACA] text-[#DC2626] hover:bg-[#FEF2F2] text-[12px] font-semibold flex items-center gap-1.5 cursor-pointer transition-colors"
+                className="px-3.5 py-2 rounded-[9px] border border-[#FECACA] text-[#DC2626] hover:bg-[#FEF2F2] text-[12px] font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-50 transition-colors"
               >
                 <Trash2 className="w-3.5 h-3.5" />
-                Kosongkan Transaksi
+                {clearingTx ? 'Mengosongkan...' : 'Kosongkan Transaksi'}
               </button>
             </div>
           </div>

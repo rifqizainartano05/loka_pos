@@ -27,9 +27,37 @@ export function formatNumber(amount: number): string {
   return numberFormatter.format(safe)
 }
 
-export function formatTime(isoString: string): string {
-  const date = new Date(isoString)
-  if (Number.isNaN(date.getTime())) return '--:--'
+export function parseDateInput(value: unknown): Date | null {
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? null : value
+  }
+  if (typeof value === 'string' || typeof value === 'number') {
+    const parsed = new Date(value)
+    return Number.isNaN(parsed.getTime()) ? null : parsed
+  }
+  if (value && typeof value === 'object') {
+    const maybeTs = value as { toDate?: () => Date; seconds?: number; nanoseconds?: number }
+    if (typeof maybeTs.toDate === 'function') {
+      const d = maybeTs.toDate()
+      return Number.isNaN(d.getTime()) ? null : d
+    }
+    if (typeof maybeTs.seconds === 'number') {
+      const ms = maybeTs.seconds * 1000 + Math.floor((maybeTs.nanoseconds ?? 0) / 1e6)
+      const d = new Date(ms)
+      return Number.isNaN(d.getTime()) ? null : d
+    }
+  }
+  return null
+}
+
+export function toIsoString(value: unknown, fallback = ''): string {
+  const parsed = parseDateInput(value)
+  return parsed ? parsed.toISOString() : fallback
+}
+
+export function formatTime(isoString: unknown): string {
+  const date = parseDateInput(isoString)
+  if (!date) return '--:--'
   return date.toLocaleTimeString('id-ID', {
     hour: '2-digit',
     minute: '2-digit',
@@ -37,9 +65,9 @@ export function formatTime(isoString: string): string {
   })
 }
 
-export function formatDateTime(isoString: string): string {
-  const date = new Date(isoString)
-  if (Number.isNaN(date.getTime())) return '-'
+export function formatDateTime(isoString: unknown): string {
+  const date = parseDateInput(isoString)
+  if (!date) return '-'
   return date.toLocaleString('id-ID', {
     day: '2-digit',
     month: 'short',
@@ -50,9 +78,9 @@ export function formatDateTime(isoString: string): string {
   })
 }
 
-export function formatDateOnly(isoString: string): string {
-  const date = new Date(isoString)
-  if (Number.isNaN(date.getTime())) return '-'
+export function formatDateOnly(isoString: unknown): string {
+  const date = parseDateInput(isoString)
+  if (!date) return '-'
   return date.toLocaleDateString('id-ID', {
     day: '2-digit',
     month: 'short',
@@ -141,10 +169,14 @@ export function generateInvoiceNumber(existingTransactions: Transaction[]): stri
   const m = String(now.getMonth() + 1).padStart(2, '0')
   const d = String(now.getDate()).padStart(2, '0')
   const prefix = `INV-${y}${m}${d}-`
-  const todayCount = existingTransactions.filter((t) =>
-    t.invoiceNumber.startsWith(prefix)
-  ).length
-  return `${prefix}${String(todayCount + 1).padStart(4, '0')}`
+  let maxSeq = 0
+  for (const t of existingTransactions) {
+    const inv = typeof t.invoiceNumber === 'string' ? t.invoiceNumber : ''
+    if (!inv.startsWith(prefix)) continue
+    const seq = Number(inv.slice(prefix.length))
+    if (Number.isFinite(seq) && seq > maxSeq) maxSeq = seq
+  }
+  return `${prefix}${String(maxSeq + 1).padStart(4, '0')}`
 }
 
 export function buildReceiptPlainText(tx: Transaction, settings: StoreSettings): string {
@@ -273,8 +305,9 @@ export function exportTransactionsToCsv(transactions: Transaction[]): void {
   URL.revokeObjectURL(url)
 }
 
-export function isSameLocalDay(isoA: string, dateB: Date): boolean {
-  const a = new Date(isoA)
+export function isSameLocalDay(isoA: unknown, dateB: Date): boolean {
+  const a = parseDateInput(isoA)
+  if (!a) return false
   return (
     a.getFullYear() === dateB.getFullYear() &&
     a.getMonth() === dateB.getMonth() &&

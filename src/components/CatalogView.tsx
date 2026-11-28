@@ -9,6 +9,7 @@ import {
   Minus,
   Plus,
   Search,
+  SlidersHorizontal,
   Trash2,
   X,
 } from 'lucide-react'
@@ -20,15 +21,31 @@ interface CatalogViewProps {
   categories: Category[]
   products: Product[]
   modifierGroups: ModifierGroup[]
-  onUpsertProduct: (product: Product) => void
-  onDeleteProduct: (productId: string) => void
-  onToggleAvailability: (productId: string) => void
-  onAdjustStock: (productId: string, delta: number) => void
-  onAddCategory: (name: string, accent: string) => void
-  onDeleteCategory: (categoryId: string) => void
+  onUpsertProduct: (product: Product) => Promise<void>
+  onDeleteProduct: (productId: string) => Promise<void>
+  onToggleAvailability: (productId: string) => Promise<void>
+  onAdjustStock: (productId: string, delta: number) => Promise<void>
+  onAddCategory: (name: string, accent: string) => Promise<Category | null>
+  onUpdateCategory: (categoryId: string, name: string, accent: string) => Promise<void>
+  onDeleteCategory: (categoryId: string) => Promise<void>
+  onUpsertModifierGroup: (group: ModifierGroup) => Promise<void>
+  onDeleteModifierGroup: (groupId: string) => Promise<void>
 }
 
 const ACCENT_CHOICES = ['#7C2D12', '#0F7B47', '#D97706', '#3F3F46', '#0F766E', '#BE123C']
+
+function isValidImageUrlInput(raw: string): boolean {
+  const val = raw.trim()
+  if (!val) return true
+  if (val.startsWith('https://') || val.startsWith('http://')) return val.length <= 2048
+  if (/^\/[a-zA-Z0-9._/% -]+$/.test(val) && !val.startsWith('//') && !val.includes('..')) {
+    return val.length <= 512
+  }
+  if (/^data:image\/(png|jpeg|jpg|webp|gif|avif|bmp);base64,/.test(val)) {
+    return val.length <= 850000
+  }
+  return false
+}
 
 async function resizeImageToDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -68,13 +85,35 @@ export function CatalogView({
   onToggleAvailability,
   onAdjustStock,
   onAddCategory,
+  onUpdateCategory,
   onDeleteCategory,
+  onUpsertModifierGroup,
+  onDeleteModifierGroup,
 }: CatalogViewProps) {
   const [search, setSearch] = useState('')
   const [catFilter, setCatFilter] = useState('all')
   const [editingProduct, setEditingProduct] = useState<Product | null>(null)
   const [isNewProduct, setIsNewProduct] = useState(false)
+  const [savingProduct, setSavingProduct] = useState(false)
+  const [productError, setProductError] = useState('')
+  const [showInlineCatAdd, setShowInlineCatAdd] = useState(false)
+  const [inlineCatName, setInlineCatName] = useState('')
+
   const [showCatModal, setShowCatModal] = useState(false)
+  const [catError, setCatError] = useState('')
+  const [savingCat, setSavingCat] = useState(false)
+  const [editingCatId, setEditingCatId] = useState<string | null>(null)
+  const [editCatName, setEditCatName] = useState('')
+  const [editCatAccent, setEditCatAccent] = useState(ACCENT_CHOICES[0])
+
+  const [showModModal, setShowModModal] = useState(false)
+  const [modName, setModName] = useState('')
+  const [modRequired, setModRequired] = useState(false)
+  const [modMultiSelect, setModMultiSelect] = useState(false)
+  const [modOptionsText, setModOptionsText] = useState('')
+  const [modError, setModError] = useState('')
+  const [savingMod, setSavingMod] = useState(false)
+
   const imageUploadRef = useRef<HTMLInputElement>(null)
 
   const [newCatName, setNewCatName] = useState('')
@@ -86,29 +125,44 @@ export function CatalogView({
     return m
   }, [categories])
 
+  const effectiveCatFilter =
+    catFilter !== 'all' && catFilter !== 'uncategorized' && !categoryMap.has(catFilter)
+      ? 'all'
+      : catFilter
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase()
     return products.filter((p) => {
-      if (catFilter !== 'all' && p.categoryId !== catFilter) return false
+      if (effectiveCatFilter === 'uncategorized') {
+        if (p.categoryId && categoryMap.has(p.categoryId)) return false
+      } else if (effectiveCatFilter !== 'all' && p.categoryId !== effectiveCatFilter) {
+        return false
+      }
       if (!q) return true
-      return p.name.toLowerCase().includes(q) || p.sku.toLowerCase().includes(q)
+      return (
+        (p.name ?? '').toLowerCase().includes(q) ||
+        (p.sku ?? '').toLowerCase().includes(q)
+      )
     })
-  }, [products, search, catFilter])
+  }, [products, search, effectiveCatFilter, categoryMap])
 
   const openNewProductModal = () => {
     setIsNewProduct(true)
+    setProductError('')
+    setShowInlineCatAdd(false)
+    setInlineCatName('')
     setEditingProduct({
       id: `prod-${Date.now()}`,
       sku: `MN-${String(products.length + 1).padStart(2, '0')}`,
       name: '',
-      categoryId: categories[0]?.id ?? 'cat-coffee',
+      categoryId: categories[0]?.id ?? '',
       price: 25000,
       cost: 10000,
       available: true,
       trackStock: false,
       stock: 20,
       lowStockThreshold: 5,
-      accentColor: '#7C2D12',
+      accentColor: categories[0]?.accent ?? '#52524E',
       modifierGroupIds: [],
       description: '',
       imageUrl: '',
@@ -117,38 +171,149 @@ export function CatalogView({
 
   const openEditProductModal = (prod: Product) => {
     setIsNewProduct(false)
-    setEditingProduct({ ...prod })
+    setProductError('')
+    setShowInlineCatAdd(false)
+    setInlineCatName('')
+    setEditingProduct({
+      ...prod,
+      categoryId: prod.categoryId && categoryMap.has(prod.categoryId) ? prod.categoryId : '',
+      modifierGroupIds: Array.isArray(prod.modifierGroupIds) ? prod.modifierGroupIds : [],
+    })
   }
 
-  const handleSaveProduct = (e: React.FormEvent) => {
+  const handleSaveProduct = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!editingProduct || !editingProduct.name.trim()) return
-    const cat = categoryMap.get(editingProduct.categoryId)
-    onUpsertProduct({
-      ...editingProduct,
-      name: editingProduct.name.trim(),
-      sku: editingProduct.sku.trim() || 'SKU-00',
-      accentColor: cat?.accent ?? editingProduct.accentColor,
-    })
-    setEditingProduct(null)
+    if (!editingProduct || !editingProduct.name.trim() || savingProduct) return
+    const trimmedImg = (editingProduct.imageUrl ?? '').trim()
+    if (!isValidImageUrlInput(trimmedImg)) {
+      setProductError('Format URL foto tidak valid. Gunakan https://..., /images/..., atau unggah foto langsung.')
+      return
+    }
+    setProductError('')
+    setSavingProduct(true)
+    try {
+      const cat = categoryMap.get(editingProduct.categoryId)
+      await onUpsertProduct({
+        ...editingProduct,
+        name: editingProduct.name.trim(),
+        sku: editingProduct.sku.trim() || 'SKU-00',
+        categoryId: cat ? cat.id : '',
+        accentColor: cat?.accent ?? '#52524E',
+        imageUrl: trimmedImg,
+      })
+      setEditingProduct(null)
+    } catch (err) {
+      setProductError(
+        err instanceof Error ? err.message : 'Gagal menyimpan menu ke Firestore.'
+      )
+    } finally {
+      setSavingProduct(false)
+    }
+  }
+
+  const handleInlineCreateCategory = async () => {
+    const trimmed = inlineCatName.trim()
+    if (!trimmed || savingCat) return
+    setSavingCat(true)
+    setProductError('')
+    try {
+      const created = await onAddCategory(trimmed, ACCENT_CHOICES[categories.length % ACCENT_CHOICES.length])
+      if (created && editingProduct) {
+        setEditingProduct({
+          ...editingProduct,
+          categoryId: created.id,
+          accentColor: created.accent,
+        })
+      }
+      setInlineCatName('')
+      setShowInlineCatAdd(false)
+    } catch (err) {
+      setProductError(err instanceof Error ? err.message : 'Gagal membuat kategori di Firestore.')
+    } finally {
+      setSavingCat(false)
+    }
   }
 
   const toggleModifierGroup = (mgId: string) => {
     if (!editingProduct) return
-    const exists = editingProduct.modifierGroupIds.includes(mgId)
+    const current = editingProduct.modifierGroupIds ?? []
+    const exists = current.includes(mgId)
     setEditingProduct({
       ...editingProduct,
-      modifierGroupIds: exists
-        ? editingProduct.modifierGroupIds.filter((id) => id !== mgId)
-        : [...editingProduct.modifierGroupIds, mgId],
+      modifierGroupIds: exists ? current.filter((id) => id !== mgId) : [...current, mgId],
     })
   }
 
-  const handleCreateCategory = (e: React.FormEvent) => {
+  const handleCreateCategory = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!newCatName.trim()) return
-    onAddCategory(newCatName, newCatAccent)
-    setNewCatName('')
+    if (!newCatName.trim() || savingCat) return
+    setCatError('')
+    setSavingCat(true)
+    try {
+      await onAddCategory(newCatName, newCatAccent)
+      setNewCatName('')
+    } catch (err) {
+      setCatError(err instanceof Error ? err.message : 'Gagal menyimpan kategori ke Firestore.')
+    } finally {
+      setSavingCat(false)
+    }
+  }
+
+  const handleSaveEditCategory = async (catId: string) => {
+    if (!editCatName.trim() || savingCat) return
+    setCatError('')
+    setSavingCat(true)
+    try {
+      await onUpdateCategory(catId, editCatName, editCatAccent)
+      setEditingCatId(null)
+    } catch (err) {
+      setCatError(err instanceof Error ? err.message : 'Gagal mengubah kategori di Firestore.')
+    } finally {
+      setSavingCat(false)
+    }
+  }
+
+  const handleCreateModifierGroup = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (savingMod) return
+    setModError('')
+    const parsedOptions = modOptionsText
+      .split(',')
+      .map((part) => part.trim())
+      .filter(Boolean)
+      .map((part, idx) => {
+        const [rawLabel, rawDelta] = part.split(':')
+        return {
+          id: `opt-${Date.now()}-${idx}`,
+          label: (rawLabel ?? '').trim(),
+          priceDelta: Math.max(0, Number((rawDelta ?? '').replace(/\D/g, '')) || 0),
+        }
+      })
+      .filter((o) => o.label)
+
+    if (!modName.trim() || parsedOptions.length === 0) {
+      setModError('Masukkan nama varian dan minimal 1 pilihan (pisahkan koma, misal: Iced, Hot atau Oat Milk:8000).')
+      return
+    }
+
+    setSavingMod(true)
+    try {
+      await onUpsertModifierGroup({
+        id: `mg-${Date.now()}`,
+        name: modName.trim(),
+        required: modRequired,
+        multiSelect: modMultiSelect,
+        options: parsedOptions,
+      })
+      setModName('')
+      setModOptionsText('')
+      setModRequired(false)
+      setModMultiSelect(false)
+    } catch (err) {
+      setModError(err instanceof Error ? err.message : 'Gagal menyimpan varian ke Firestore.')
+    } finally {
+      setSavingMod(false)
+    }
   }
 
   return (
@@ -167,7 +332,7 @@ export function CatalogView({
           </div>
           <div className="relative">
             <select
-              value={catFilter}
+              value={effectiveCatFilter}
               onChange={(e) => setCatFilter(e.target.value)}
               className="appearance-none pl-3.5 pr-8 py-2 rounded-[9px] border border-[#E4E4E0] bg-[#F7F7F5] text-[12.5px] font-semibold focus:outline-none focus:bg-white focus:border-[#111111] cursor-pointer"
             >
@@ -177,19 +342,36 @@ export function CatalogView({
                   {c.name}
                 </option>
               ))}
+              {products.some((p) => !p.categoryId || !categoryMap.has(p.categoryId)) && (
+                <option value="uncategorized">Tanpa Kategori</option>
+              )}
             </select>
             <ChevronDown className="w-3.5 h-3.5 text-[#64645F] absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={() => setShowCatModal(true)}
+            onClick={() => {
+              setCatError('')
+              setShowCatModal(true)
+            }}
             className="px-3.5 py-2 rounded-[9px] border border-[#E4E4E0] bg-white hover:border-[#111111] text-[12.5px] font-semibold text-[#111111] flex items-center gap-1.5 cursor-pointer transition-colors"
           >
             <FolderPlus className="w-3.5 h-3.5 text-[#64645F]" />
-            Kategori
+            Kategori ({categories.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setModError('')
+              setShowModModal(true)
+            }}
+            className="px-3.5 py-2 rounded-[9px] border border-[#E4E4E0] bg-white hover:border-[#111111] text-[12.5px] font-semibold text-[#111111] flex items-center gap-1.5 cursor-pointer transition-colors"
+          >
+            <SlidersHorizontal className="w-3.5 h-3.5 text-[#64645F]" />
+            Varian ({modifierGroups.length})
           </button>
           <button
             type="button"
@@ -219,8 +401,18 @@ export function CatalogView({
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#F2F2EF] text-[13px]">
-                {filtered.map((prod) => {
+                {filtered.length === 0 ? (
+                  <tr>
+                    <td colSpan={8} className="py-12 px-4 text-center text-[#8A8A84]">
+                      {products.length === 0
+                        ? 'Belum ada menu tersimpan di Firestore. Klik "Tambah Menu" agar menu muncul di Kasir.'
+                        : 'Tidak ada menu yang cocok dengan pencarian atau filter kategori.'}
+                    </td>
+                  </tr>
+                ) : (
+                  filtered.map((prod) => {
                   const cat = categoryMap.get(prod.categoryId)
+                  const modIds = prod.modifierGroupIds ?? []
                   const marginPct =
                     prod.price > 0
                       ? Math.round(((prod.price - prod.cost) / prod.price) * 100)
@@ -228,7 +420,7 @@ export function CatalogView({
                   return (
                     <tr key={prod.id} className="hover:bg-[#FAFAF8] transition-colors">
                       <td className="py-3.5 px-4 font-mono text-[11.5px] text-[#8A8A84] whitespace-nowrap">
-                        {prod.sku}
+                        {prod.sku || '-'}
                       </td>
                       <td className="py-3.5 px-4">
                         <div className="flex items-center gap-3">
@@ -245,10 +437,10 @@ export function CatalogView({
                           </div>
                           <div>
                             <div className="font-bold text-[#111111]">{prod.name}</div>
-                            {prod.modifierGroupIds.length > 0 && (
+                            {modIds.length > 0 && (
                               <div className="text-[11.5px] text-[#8A8A84]">
                                 Varian:{' '}
-                                {prod.modifierGroupIds
+                                {modIds
                                   .map((id) => modifierGroups.find((g) => g.id === id)?.name)
                                   .filter(Boolean)
                                   .join(', ')}
@@ -263,7 +455,7 @@ export function CatalogView({
                             className="w-2 h-2 rounded-full"
                             style={{ backgroundColor: cat?.accent || '#52524E' }}
                           />
-                          {cat?.name || 'Lainnya'}
+                          {cat?.name || 'Tanpa Kategori'}
                         </span>
                       </td>
                       <td className="py-3.5 px-4 text-right font-bold text-[#111111] tabular-nums whitespace-nowrap">
@@ -278,7 +470,7 @@ export function CatalogView({
                           <div className="inline-flex items-center bg-[#F4F4F1] rounded-full p-0.5">
                             <button
                               type="button"
-                              onClick={() => onAdjustStock(prod.id, -1)}
+                              onClick={() => void onAdjustStock(prod.id, -1)}
                               className="w-6 h-6 rounded-full hover:bg-white text-[#111111] flex items-center justify-center cursor-pointer"
                             >
                               <Minus className="w-3 h-3" />
@@ -294,7 +486,7 @@ export function CatalogView({
                             </span>
                             <button
                               type="button"
-                              onClick={() => onAdjustStock(prod.id, 1)}
+                              onClick={() => void onAdjustStock(prod.id, 1)}
                               className="w-6 h-6 rounded-full hover:bg-white text-[#111111] flex items-center justify-center cursor-pointer"
                             >
                               <Plus className="w-3 h-3" />
@@ -307,7 +499,7 @@ export function CatalogView({
                       <td className="py-3.5 px-4 whitespace-nowrap">
                         <button
                           type="button"
-                          onClick={() => onToggleAvailability(prod.id)}
+                          onClick={() => void onToggleAvailability(prod.id)}
                           className={`px-2.5 py-1 rounded-full text-[11px] font-bold cursor-pointer transition-colors ${
                             prod.available
                               ? 'bg-[#ECFDF3] text-[#0F7B47] hover:bg-[#D1FAE5]'
@@ -331,7 +523,7 @@ export function CatalogView({
                             type="button"
                             onClick={() => {
                               if (window.confirm(`Hapus menu "${prod.name}"?`)) {
-                                onDeleteProduct(prod.id)
+                                void onDeleteProduct(prod.id)
                               }
                             }}
                             title="Hapus menu"
@@ -343,7 +535,8 @@ export function CatalogView({
                       </td>
                     </tr>
                   )
-                })}
+                })
+                )}
               </tbody>
             </table>
           </div>
@@ -407,9 +600,18 @@ export function CatalogView({
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
-                  <label className="block text-[12px] font-bold text-[#52524E] mb-1">
-                    Kategori
-                  </label>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="text-[12px] font-bold text-[#52524E]">
+                      Kategori
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => setShowInlineCatAdd((v) => !v)}
+                      className="text-[11px] font-semibold text-[#D94625] hover:underline cursor-pointer"
+                    >
+                      {showInlineCatAdd ? 'Tutup' : '+ Kategori'}
+                    </button>
+                  </div>
                   <div className="relative">
                     <select
                       value={editingProduct.categoryId}
@@ -418,6 +620,7 @@ export function CatalogView({
                       }
                       className="w-full appearance-none pl-3 pr-8 py-2 rounded-[9px] border border-[#E4E4E0] bg-[#F7F7F5] text-[12.5px] font-medium focus:outline-none focus:bg-white focus:border-[#111111] cursor-pointer"
                     >
+                      <option value="">Tanpa Kategori</option>
                       {categories.map((c) => (
                         <option key={c.id} value={c.id}>
                           {c.name}
@@ -464,6 +667,26 @@ export function CatalogView({
                   />
                 </div>
               </div>
+
+              {showInlineCatAdd && (
+                <div className="p-3 rounded-[10px] border border-[#E4E4E0] bg-[#FAFAF8] flex flex-col sm:flex-row gap-2">
+                  <input
+                    type="text"
+                    value={inlineCatName}
+                    onChange={(e) => setInlineCatName(e.target.value)}
+                    placeholder="Nama kategori baru..."
+                    className="flex-1 min-w-0 px-3 py-1.5 rounded-[8px] border border-[#E4E4E0] bg-white text-[12.5px] focus:outline-none focus:border-[#111111]"
+                  />
+                  <button
+                    type="button"
+                    disabled={savingCat || !inlineCatName.trim()}
+                    onClick={() => void handleInlineCreateCategory()}
+                    className="px-3.5 py-1.5 rounded-[8px] bg-[#111111] text-white text-[12px] font-bold cursor-pointer disabled:opacity-50 shrink-0"
+                  >
+                    {savingCat ? 'Menyimpan...' : 'Simpan Kategori'}
+                  </button>
+                </div>
+              )}
 
               <div>
                 <label className="block text-[12px] font-bold text-[#52524E] mb-1">
@@ -552,17 +775,33 @@ export function CatalogView({
                 </div>
               </div>
 
-              {/* Stock Tracking */}
+              {/* Stock Tracking & Availability */}
               <div className="p-3.5 rounded-[12px] border border-[#E8E8E4] bg-[#FAFAF8] space-y-3">
                 <TactileCheckbox
-                  checked={editingProduct.trackStock}
+                  checked={editingProduct.available}
                   onChange={(checked) =>
-                    setEditingProduct({ ...editingProduct, trackStock: checked })
+                    setEditingProduct({ ...editingProduct, available: checked })
                   }
-                  label="Lacak Jumlah Stok Harian"
-                  description="Cocok untuk pastry, botol siap minum, atau porsi terbatas"
+                  label="Tersedia & Tampil Aktif di Kasir"
+                  description="Aktifkan agar menu dapat langsung dipesan dari halaman Kasir"
                   className="w-full"
                 />
+
+                <div className="border-t border-[#E8E8E4] pt-3">
+                  <TactileCheckbox
+                    checked={editingProduct.trackStock}
+                    onChange={(checked) =>
+                      setEditingProduct({
+                        ...editingProduct,
+                        trackStock: checked,
+                        available: checked ? editingProduct.stock > 0 : true,
+                      })
+                    }
+                    label="Lacak Jumlah Stok Harian"
+                    description="Cocok untuk pastry, botol siap minum, atau porsi terbatas"
+                    className="w-full"
+                  />
+                </div>
 
                 {editingProduct.trackStock && (
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-[#E8E8E4]">
@@ -608,53 +847,76 @@ export function CatalogView({
 
               {/* Modifiers */}
               <div>
-                <label className="block text-[12px] font-bold text-[#52524E] mb-2">
-                  Opsi Varian / Modifier yang Berlaku
-                </label>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  {modifierGroups.map((mg) => {
-                    const checked = editingProduct.modifierGroupIds.includes(mg.id)
-                    return (
-                      <button
-                        key={mg.id}
-                        type="button"
-                        onClick={() => toggleModifierGroup(mg.id)}
-                        className={`p-2.5 rounded-[10px] border flex items-center gap-2.5 cursor-pointer text-[12.5px] font-semibold text-left transition-all ${
-                          checked
-                            ? 'bg-[#111111] text-white border-[#111111]'
-                            : 'bg-[#FAFAF8] border-[#E4E4E0] text-[#111111] hover:border-[#B8B8B0] hover:bg-white'
-                        }`}
-                      >
-                        <span
-                          className={`w-4 h-4 rounded-[4px] border flex items-center justify-center shrink-0 transition-colors ${
+                <div className="flex items-center justify-between mb-2">
+                  <label className="text-[12px] font-bold text-[#52524E]">
+                    Opsi Varian / Modifier yang Berlaku
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setShowModModal(true)}
+                    className="text-[11.5px] font-semibold text-[#D94625] hover:underline cursor-pointer"
+                  >
+                    Kelola Varian
+                  </button>
+                </div>
+                {modifierGroups.length === 0 ? (
+                  <p className="text-[12px] text-[#8A8A84] p-3 rounded-[10px] border border-dashed border-[#DFDFDA] bg-[#FAFAF8]">
+                    Belum ada grup varian/modifier tersimpan di Firestore. Klik &ldquo;Kelola Varian&rdquo; jika ingin menambahkan opsi (misal: Es/Panas, Level Gula).
+                  </p>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {modifierGroups.map((mg) => {
+                      const checked = (editingProduct.modifierGroupIds ?? []).includes(mg.id)
+                      return (
+                        <button
+                          key={mg.id}
+                          type="button"
+                          onClick={() => toggleModifierGroup(mg.id)}
+                          className={`p-2.5 rounded-[10px] border flex items-center gap-2.5 cursor-pointer text-[12.5px] font-semibold text-left transition-all ${
                             checked
-                              ? 'bg-[#111111] border-white text-white'
-                              : 'bg-white border-[#C8C8C0]'
+                              ? 'bg-[#111111] text-white border-[#111111]'
+                              : 'bg-[#FAFAF8] border-[#E4E4E0] text-[#111111] hover:border-[#B8B8B0] hover:bg-white'
                           }`}
                         >
-                          {checked && <Check className="w-3 h-3 stroke-[3] text-white" />}
-                        </span>
-                        <span className="truncate">{mg.name}</span>
-                      </button>
-                    )
-                  })}
-                </div>
+                          <span
+                            className={`w-4 h-4 rounded-[4px] border flex items-center justify-center shrink-0 transition-colors ${
+                              checked
+                                ? 'bg-[#111111] border-white text-white'
+                                : 'bg-white border-[#C8C8C0]'
+                            }`}
+                          >
+                            {checked && <Check className="w-3 h-3 stroke-[3] text-white" />}
+                          </span>
+                          <span className="truncate">{mg.name}</span>
+                        </button>
+                      )
+                    })}
+                  </div>
+                )}
               </div>
+
+              {productError && (
+                <div className="p-3 rounded-[10px] bg-[#FEF2F2] border border-[#FECACA] text-[12px] font-medium text-[#DC2626]">
+                  {productError}
+                </div>
+              )}
             </div>
 
             <div className="px-5 py-3.5 border-t border-[#EFECE8] bg-[#FAFAF8] flex justify-end gap-2">
               <button
                 type="button"
+                disabled={savingProduct}
                 onClick={() => setEditingProduct(null)}
-                className="px-4 py-2 rounded-[9px] border border-[#E4E4E0] bg-white text-[12.5px] font-semibold text-[#52524E] cursor-pointer"
+                className="px-4 py-2 rounded-[9px] border border-[#E4E4E0] bg-white text-[12.5px] font-semibold text-[#52524E] cursor-pointer disabled:opacity-50"
               >
                 Batal
               </button>
               <button
                 type="submit"
-                className="px-5 py-2 rounded-[9px] bg-[#D94625] hover:bg-[#C23B1D] text-white text-[12.5px] font-bold cursor-pointer"
+                disabled={savingProduct}
+                className="px-5 py-2 rounded-[9px] bg-[#D94625] hover:bg-[#C23B1D] text-white text-[12.5px] font-bold cursor-pointer disabled:opacity-50"
               >
-                Simpan Menu
+                {savingProduct ? 'Menyimpan...' : 'Simpan Menu'}
               </button>
             </div>
           </form>
@@ -669,7 +931,7 @@ export function CatalogView({
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md bg-white border border-[#E4E4E0] rounded-[18px] shadow-2xl overflow-hidden"
+            className="w-full max-w-md bg-white border border-[#E4E4E0] rounded-[18px] shadow-2xl overflow-hidden flex flex-col max-h-[88vh]"
           >
             <div className="px-5 py-4 border-b border-[#EFECE8] bg-[#FAFAF8] flex items-center justify-between">
               <h2 className="text-[15.5px] font-bold text-[#111111]">Kelola Kategori Menu</h2>
@@ -681,7 +943,7 @@ export function CatalogView({
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="p-5 space-y-4">
+            <div className="p-5 overflow-y-auto space-y-4">
               <form onSubmit={handleCreateCategory} className="space-y-3">
                 <div className="flex flex-col sm:flex-row gap-2">
                   <input
@@ -693,9 +955,10 @@ export function CatalogView({
                   />
                   <button
                     type="submit"
-                    className="px-4 py-2 rounded-[9px] bg-[#111111] text-white text-[12.5px] font-bold cursor-pointer shrink-0"
+                    disabled={savingCat || !newCatName.trim()}
+                    className="px-4 py-2 rounded-[9px] bg-[#111111] text-white text-[12.5px] font-bold cursor-pointer disabled:opacity-50 shrink-0"
                   >
-                    Tambah
+                    {savingCat ? 'Menyimpan...' : 'Tambah'}
                   </button>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
@@ -714,37 +977,237 @@ export function CatalogView({
                 </div>
               </form>
 
-              <div className="divide-y divide-[#F2F2EF] border border-[#E8E8E4] rounded-[12px] bg-[#FAFAF8] overflow-hidden">
-                {categories.map((cat) => {
-                  const usedCount = products.filter((p) => p.categoryId === cat.id).length
-                  return (
-                    <div
-                      key={cat.id}
-                      className="px-4 py-2.5 flex items-center justify-between text-[13px]"
-                    >
-                      <div className="flex items-center gap-2.5">
-                        <span
-                          className="w-2.5 h-2.5 rounded-full"
-                          style={{ backgroundColor: cat.accent }}
-                        />
-                        <span className="font-semibold text-[#111111]">{cat.name}</span>
-                        <span className="text-[11.5px] text-[#8A8A84] tabular-nums">
-                          ({usedCount} menu)
-                        </span>
+              {catError && (
+                <div className="p-2.5 rounded-[9px] bg-[#FEF2F2] border border-[#FECACA] text-[12px] font-medium text-[#DC2626]">
+                  {catError}
+                </div>
+              )}
+
+              {categories.length === 0 ? (
+                <div className="p-5 rounded-[12px] border border-dashed border-[#DFDFDA] bg-[#FAFAF8] text-center text-[12.5px] text-[#8A8A84]">
+                  Belum ada kategori di Firestore. Tambahkan kategori asli toko Anda di atas.
+                </div>
+              ) : (
+                <div className="divide-y divide-[#F2F2EF] border border-[#E8E8E4] rounded-[12px] bg-[#FAFAF8] overflow-hidden">
+                  {categories.map((cat) => {
+                    const usedCount = products.filter((p) => p.categoryId === cat.id).length
+                    const isEditing = editingCatId === cat.id
+                    return (
+                      <div key={cat.id} className="px-4 py-2.5 text-[13px]">
+                        {isEditing ? (
+                          <div className="space-y-2">
+                            <div className="flex gap-2">
+                              <input
+                                type="text"
+                                value={editCatName}
+                                onChange={(e) => setEditCatName(e.target.value)}
+                                className="flex-1 min-w-0 px-2.5 py-1.5 rounded-[7px] border border-[#E4E4E0] bg-white text-[12.5px]"
+                              />
+                              <button
+                                type="button"
+                                disabled={savingCat}
+                                onClick={() => void handleSaveEditCategory(cat.id)}
+                                className="px-3 py-1.5 rounded-[7px] bg-[#111111] text-white text-[11.5px] font-bold cursor-pointer"
+                              >
+                                Simpan
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setEditingCatId(null)}
+                                className="px-2.5 py-1.5 rounded-[7px] border border-[#E4E4E0] bg-white text-[11.5px] cursor-pointer"
+                              >
+                                Batal
+                              </button>
+                            </div>
+                            <div className="flex flex-wrap gap-1.5">
+                              {ACCENT_CHOICES.map((c) => (
+                                <button
+                                  key={c}
+                                  type="button"
+                                  onClick={() => setEditCatAccent(c)}
+                                  className={`w-4 h-4 rounded-full cursor-pointer border-2 ${
+                                    editCatAccent === c ? 'border-[#111111]' : 'border-transparent'
+                                  }`}
+                                  style={{ backgroundColor: c }}
+                                />
+                              ))}
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <span
+                                className="w-2.5 h-2.5 rounded-full shrink-0"
+                                style={{ backgroundColor: cat.accent }}
+                              />
+                              <span className="font-semibold text-[#111111] truncate">
+                                {cat.name}
+                              </span>
+                              <span className="text-[11.5px] text-[#8A8A84] tabular-nums shrink-0">
+                                ({usedCount} menu)
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-1 shrink-0">
+                              <button
+                                type="button"
+                                title="Ubah kategori"
+                                onClick={() => {
+                                  setEditingCatId(cat.id)
+                                  setEditCatName(cat.name)
+                                  setEditCatAccent(cat.accent)
+                                }}
+                                className="p-1 text-[#787872] hover:text-[#111111] cursor-pointer"
+                              >
+                                <Edit3 className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                title="Hapus kategori"
+                                onClick={() => {
+                                  const msg =
+                                    usedCount > 0
+                                      ? `Hapus kategori "${cat.name}"? ${usedCount} menu di kategori ini akan menjadi Tanpa Kategori.`
+                                      : `Hapus kategori "${cat.name}"?`
+                                  if (window.confirm(msg)) {
+                                    void onDeleteCategory(cat.id).catch((err) =>
+                                      setCatError(
+                                        err instanceof Error ? err.message : 'Gagal menghapus kategori.'
+                                      )
+                                    )
+                                  }
+                                }}
+                                className="p-1 text-[#8A8A84] hover:text-[#DC2626] cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        )}
                       </div>
-                      {usedCount === 0 && (
-                        <button
-                          type="button"
-                          onClick={() => onDeleteCategory(cat.id)}
-                          className="text-[#8A8A84] hover:text-[#DC2626] cursor-pointer"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      )}
+                    )
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modifier Groups Modal */}
+      {showModModal && (
+        <div
+          className="fixed inset-0 z-50 bg-black/40 backdrop-blur-[2px] flex items-center justify-center p-4"
+          onClick={() => setShowModModal(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md bg-white border border-[#E4E4E0] rounded-[18px] shadow-2xl overflow-hidden flex flex-col max-h-[88vh]"
+          >
+            <div className="px-5 py-4 border-b border-[#EFECE8] bg-[#FAFAF8] flex items-center justify-between">
+              <h2 className="text-[15.5px] font-bold text-[#111111]">Kelola Varian / Modifier</h2>
+              <button
+                type="button"
+                onClick={() => setShowModModal(false)}
+                className="p-1.5 rounded-full text-[#787872] hover:text-[#111111] hover:bg-[#F1F1EE] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 overflow-y-auto space-y-4">
+              <form onSubmit={handleCreateModifierGroup} className="space-y-3">
+                <div>
+                  <label className="block text-[12px] font-bold text-[#52524E] mb-1">
+                    Nama Grup Varian
+                  </label>
+                  <input
+                    type="text"
+                    value={modName}
+                    onChange={(e) => setModName(e.target.value)}
+                    placeholder="Contoh: Suhu Sajian / Topping"
+                    className="w-full px-3.5 py-2 rounded-[9px] border border-[#E4E4E0] bg-[#F7F7F5] text-[13px] focus:outline-none focus:bg-white focus:border-[#111111]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[12px] font-bold text-[#52524E] mb-1">
+                    Daftar Pilihan (pisahkan koma, opsional `:harga`)
+                  </label>
+                  <input
+                    type="text"
+                    value={modOptionsText}
+                    onChange={(e) => setModOptionsText(e.target.value)}
+                    placeholder="Contoh: Iced, Hot atau Oat Milk:8000, Boba:5000"
+                    className="w-full px-3.5 py-2 rounded-[9px] border border-[#E4E4E0] bg-[#F7F7F5] text-[13px] focus:outline-none focus:bg-white focus:border-[#111111]"
+                  />
+                </div>
+                <div className="flex flex-wrap gap-3">
+                  <TactileCheckbox
+                    checked={modRequired}
+                    onChange={setModRequired}
+                    label="Wajib pilih 1"
+                  />
+                  <TactileCheckbox
+                    checked={modMultiSelect}
+                    onChange={setModMultiSelect}
+                    label="Boleh pilih > 1"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={savingMod}
+                  className="w-full py-2 rounded-[9px] bg-[#111111] text-white text-[12.5px] font-bold cursor-pointer disabled:opacity-50"
+                >
+                  {savingMod ? 'Menyimpan...' : 'Tambah Varian'}
+                </button>
+              </form>
+
+              {modError && (
+                <div className="p-2.5 rounded-[9px] bg-[#FEF2F2] border border-[#FECACA] text-[12px] font-medium text-[#DC2626]">
+                  {modError}
+                </div>
+              )}
+
+              {modifierGroups.length === 0 ? (
+                <div className="p-5 rounded-[12px] border border-dashed border-[#DFDFDA] bg-[#FAFAF8] text-center text-[12.5px] text-[#8A8A84]">
+                  Belum ada grup varian di Firestore.
+                </div>
+              ) : (
+                <div className="divide-y divide-[#F2F2EF] border border-[#E8E8E4] rounded-[12px] bg-[#FAFAF8] overflow-hidden">
+                  {modifierGroups.map((mg) => (
+                    <div
+                      key={mg.id}
+                      className="px-4 py-2.5 flex items-start justify-between gap-2 text-[12.5px]"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-semibold text-[#111111]">{mg.name}</div>
+                        <div className="text-[11.5px] text-[#787872] truncate">
+                          {mg.options
+                            .map((o) =>
+                              o.priceDelta > 0
+                                ? `${o.label} (+${formatIDR(o.priceDelta)})`
+                                : o.label
+                            )
+                            .join(', ')}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (window.confirm(`Hapus grup varian "${mg.name}"?`)) {
+                            void onDeleteModifierGroup(mg.id).catch((err) =>
+                              setModError(
+                                err instanceof Error ? err.message : 'Gagal menghapus varian.'
+                              )
+                            )
+                          }
+                        }}
+                        className="p-1 text-[#8A8A84] hover:text-[#DC2626] cursor-pointer shrink-0"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
                     </div>
-                  )
-                })}
-              </div>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
         </div>

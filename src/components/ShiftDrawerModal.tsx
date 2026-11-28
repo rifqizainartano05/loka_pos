@@ -7,7 +7,7 @@ interface ShiftDrawerModalProps {
   shift: ShiftSession
   transactions: Transaction[]
   onClose: () => void
-  onAddMovement: (type: 'in' | 'out', amount: number, reason: string) => void
+  onAddMovement: (type: 'in' | 'out', amount: number, reason: string) => Promise<void>
   onCloseShift: () => Promise<void> | void
 }
 
@@ -21,6 +21,8 @@ export function ShiftDrawerModal({
   const [movType, setMovType] = useState<'in' | 'out'>('out')
   const [movAmountStr, setMovAmountStr] = useState('')
   const [movReason, setMovReason] = useState('')
+  const [movError, setMovError] = useState('')
+  const [savingMov, setSavingMov] = useState(false)
 
   const [showCloseForm, setShowCloseForm] = useState(false)
   const [actualCashStr, setActualCashStr] = useState('')
@@ -28,7 +30,9 @@ export function ShiftDrawerModal({
   const [closeError, setCloseError] = useState('')
 
   const shiftPaidTxs = transactions.filter(
-    (t) => t.shiftId === shift.id && t.status === 'paid'
+    (t) =>
+      t.status === 'paid' &&
+      (t.shiftId === shift.id || t.shiftId === 'shift-pending' || !t.shiftId)
   )
 
   const cashSales = shiftPaidTxs.reduce((sum, t) => {
@@ -52,13 +56,22 @@ export function ShiftDrawerModal({
 
   const expectedDrawerCash = shift.openingCash + cashSales + totalCashIn - totalCashOut
 
-  const handleAddMovement = (e: React.FormEvent) => {
+  const handleAddMovement = async (e: React.FormEvent) => {
     e.preventDefault()
+    if (savingMov) return
     const amt = Number(movAmountStr.replace(/\D/g, '')) || 0
     if (amt <= 0) return
-    onAddMovement(movType, amt, movReason)
-    setMovAmountStr('')
-    setMovReason('')
+    setMovError('')
+    setSavingMov(true)
+    try {
+      await onAddMovement(movType, amt, movReason)
+      setMovAmountStr('')
+      setMovReason('')
+    } catch {
+      setMovError('Gagal mencatat arus kas ke Firestore.')
+    } finally {
+      setSavingMov(false)
+    }
   }
 
   const handleCloseShift = async (e: React.FormEvent) => {
@@ -203,11 +216,15 @@ export function ShiftDrawerModal({
                   />
                   <button
                     type="submit"
-                    className="sm:col-span-3 px-3 py-2 rounded-[9px] bg-[#111111] hover:bg-[#27272A] text-white text-[12.5px] font-bold cursor-pointer"
+                    disabled={savingMov}
+                    className="sm:col-span-3 px-3 py-2 rounded-[9px] bg-[#111111] hover:bg-[#27272A] text-white text-[12.5px] font-bold cursor-pointer disabled:opacity-50"
                   >
-                    Simpan
+                    {savingMov ? 'Menyimpan...' : 'Simpan'}
                   </button>
                 </div>
+                {movError && (
+                  <p className="text-[12px] font-medium text-[#DC2626]">{movError}</p>
+                )}
               </form>
 
               {shift.movements.length > 0 && (

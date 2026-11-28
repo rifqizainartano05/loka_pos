@@ -109,20 +109,34 @@ export function PosTerminal({
     return map
   }, [products])
 
+  const activeCategoryFilter =
+    selectedCategoryId !== 'all' &&
+    selectedCategoryId !== 'uncategorized' &&
+    !categoryMap.has(selectedCategoryId)
+      ? 'all'
+      : selectedCategoryId
+
+  const uncategorizedCount = useMemo(
+    () => products.filter((p) => !p.categoryId || !categoryMap.has(p.categoryId)).length,
+    [products, categoryMap]
+  )
+
   const filteredProducts = useMemo(() => {
     const q = searchQuery.trim().toLowerCase()
     return products.filter((p) => {
-      if (selectedCategoryId !== 'all' && p.categoryId !== selectedCategoryId) {
+      if (activeCategoryFilter === 'uncategorized') {
+        if (p.categoryId && categoryMap.has(p.categoryId)) return false
+      } else if (activeCategoryFilter !== 'all' && p.categoryId !== activeCategoryFilter) {
         return false
       }
       if (!q) return true
       return (
-        p.name.toLowerCase().includes(q) ||
-        p.sku.toLowerCase().includes(q) ||
+        (p.name ?? '').toLowerCase().includes(q) ||
+        (p.sku ?? '').toLowerCase().includes(q) ||
         (p.description && p.description.toLowerCase().includes(q))
       )
     })
-  }, [products, selectedCategoryId, searchQuery])
+  }, [products, activeCategoryFilter, categoryMap, searchQuery])
 
   const totals = useMemo(
     () => calculateCartTotals(cart, discount, settings),
@@ -154,7 +168,9 @@ export function PosTerminal({
 
   const handleProductClick = (product: Product) => {
     if (!product.available || (product.trackStock && product.stock <= 0)) return
-    if (product.modifierGroupIds.length > 0) {
+    const modIds = product.modifierGroupIds ?? []
+    const hasExistingModifiers = modIds.some((id) => modifierGroups.some((g) => g.id === id))
+    if (hasExistingModifiers) {
       setModifierTarget({ mode: 'add', product })
       return
     }
@@ -199,17 +215,24 @@ export function PosTerminal({
             <button
               type="button"
               onClick={() => setSelectedCategoryId('all')}
-              className={`px-3.5 py-1.5 rounded-full text-[12.5px] font-semibold whitespace-nowrap transition-all cursor-pointer ${
-                selectedCategoryId === 'all'
+              className={`px-3.5 py-1.5 rounded-full text-[12.5px] font-semibold whitespace-nowrap transition-all flex items-center gap-2 cursor-pointer ${
+                activeCategoryFilter === 'all'
                   ? 'bg-[#111111] text-white shadow-[0_1px_2px_rgba(0,0,0,0.12)]'
                   : 'bg-[#F2F2EF] text-[#52524E] hover:bg-[#E8E8E3] hover:text-[#111111]'
               }`}
             >
-              Semua Menu
+              <span>Semua Menu</span>
+              <span
+                className={`text-[11px] tabular-nums ${
+                  activeCategoryFilter === 'all' ? 'text-white/70' : 'text-[#8A8A84]'
+                }`}
+              >
+                {products.length}
+              </span>
             </button>
             {categories.map((cat) => {
               const count = products.filter((p) => p.categoryId === cat.id).length
-              const active = selectedCategoryId === cat.id
+              const active = activeCategoryFilter === cat.id
               return (
                 <button
                   key={cat.id}
@@ -232,6 +255,27 @@ export function PosTerminal({
                 </button>
               )
             })}
+            {categories.length > 0 && uncategorizedCount > 0 && (
+              <button
+                type="button"
+                onClick={() => setSelectedCategoryId('uncategorized')}
+                className={`px-3.5 py-1.5 rounded-full text-[12.5px] font-semibold whitespace-nowrap transition-all flex items-center gap-2 cursor-pointer ${
+                  activeCategoryFilter === 'uncategorized'
+                    ? 'bg-[#111111] text-white shadow-[0_1px_2px_rgba(0,0,0,0.12)]'
+                    : 'bg-[#F2F2EF] text-[#52524E] hover:bg-[#E8E8E3] hover:text-[#111111]'
+                }`}
+              >
+                <span className="w-2 h-2 rounded-full shrink-0 bg-[#52524E]" />
+                <span>Lainnya</span>
+                <span
+                  className={`text-[11px] tabular-nums ${
+                    activeCategoryFilter === 'uncategorized' ? 'text-white/70' : 'text-[#8A8A84]'
+                  }`}
+                >
+                  {uncategorizedCount}
+                </span>
+              </button>
+            )}
           </div>
         </div>
 

@@ -226,7 +226,7 @@ function RailCurtainOrderCard({
 
             {/* Ticket Items */}
             <div className="p-4 space-y-2.5 min-h-[120px] max-h-[260px] overflow-y-auto">
-              {tx.items.map((item) => (
+              {(tx.items ?? []).map((item) => (
                 <div key={item.cartItemId} className="flex items-start gap-2.5">
                   <span className="min-w-[26px] h-6 px-1.5 rounded-[6px] bg-[#111111] text-white text-[11.5px] font-bold tabular-nums flex items-center justify-center shrink-0">
                     {item.quantity}x
@@ -235,9 +235,9 @@ function RailCurtainOrderCard({
                     <div className="text-[13.5px] font-bold text-[#111111] leading-snug">
                       {item.name}
                     </div>
-                    {item.modifiers.length > 0 && (
+                    {(item.modifiers ?? []).length > 0 && (
                       <div className="text-[11.5px] text-[#64645F]">
-                        {item.modifiers.map((m) => m.optionLabel).join(' · ')}
+                        {(item.modifiers ?? []).map((m) => m.optionLabel).join(' · ')}
                       </div>
                     )}
                     {item.note && (
@@ -304,10 +304,10 @@ export function OrdersView({
       if (statusFilter !== 'all' && t.status !== statusFilter) return false
       if (!q) return true
       return (
-        t.invoiceNumber.toLowerCase().includes(q) ||
-        t.customerName.toLowerCase().includes(q) ||
-        t.tableNumber.toLowerCase().includes(q) ||
-        t.items.some((i) => i.name.toLowerCase().includes(q))
+        (t.invoiceNumber ?? '').toLowerCase().includes(q) ||
+        (t.customerName ?? '').toLowerCase().includes(q) ||
+        (t.tableNumber ?? '').toLowerCase().includes(q) ||
+        (t.items ?? []).some((i) => (i.name ?? '').toLowerCase().includes(q))
       )
     })
   }, [transactions, searchQuery, statusFilter])
@@ -490,7 +490,7 @@ export function OrdersView({
                         </td>
                         <td className="py-3.5 px-4 max-w-[260px]">
                           <div className="truncate text-[#111111]">
-                            {tx.items.map((i) => `${i.quantity}x ${i.name}`).join(', ')}
+                            {(tx.items ?? []).map((i) => `${i.quantity}x ${i.name}`).join(', ')}
                           </div>
                         </td>
                         <td className="py-3.5 px-4 whitespace-nowrap text-[#52524E]">
