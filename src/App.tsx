@@ -379,7 +379,7 @@ export function App() {
       ? `${tableNumber}${customerName ? ` · ${customerName}` : ''}`
       : `${orderTypeLabel(orderType)}${customerName ? ` · ${customerName}` : ''}`
 
-  const userLabel = user.email || user.phoneNumber || user.displayName || undefined
+  const userLabel = user.email || user.displayName || undefined
 
   return (
     <div className="h-dvh w-full overflow-hidden flex flex-col bg-[#F5F5F3] text-[#111111]">
@@ -410,7 +410,7 @@ export function App() {
       )}
 
       <main className="no-print flex-1 min-h-0 flex flex-col overflow-hidden">
-        {storeLoading && db.categories.length === 0 ? (
+        {storeLoading && db.products.length === 0 && db.transactions.length === 0 ? (
           <div className="flex-1 flex items-center justify-center text-[13px] font-semibold text-[#64645F]">
             Menghubungkan data toko dari Firestore...
           </div>

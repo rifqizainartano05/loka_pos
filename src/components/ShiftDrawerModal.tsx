@@ -29,11 +29,7 @@ export function ShiftDrawerModal({
   const [closing, setClosing] = useState(false)
   const [closeError, setCloseError] = useState('')
 
-  const shiftPaidTxs = transactions.filter(
-    (t) =>
-      t.status === 'paid' &&
-      (t.shiftId === shift.id || t.shiftId === 'shift-pending' || !t.shiftId)
-  )
+  const shiftPaidTxs = transactions.filter((t) => t.status === 'paid')
 
   const cashSales = shiftPaidTxs.reduce((sum, t) => {
     if (t.payment.method === 'cash') return sum + t.total

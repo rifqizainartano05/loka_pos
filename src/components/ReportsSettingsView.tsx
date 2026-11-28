@@ -57,17 +57,17 @@ export function ReportsSettingsView({
     setTablesInput(db.settings.tables.join(', '))
   }, [db.settings])
 
-  const scopedTransactions = useMemo(() => {
+  const scopedReports = useMemo(() => {
     const today = new Date()
-    return db.transactions.filter((tx) => {
-      if (period === 'today') return isSameLocalDay(tx.createdAt, today)
+    return db.salesReports.filter((r) => {
+      if (period === 'today') return isSameLocalDay(r.createdAt, today)
       return true
     })
-  }, [db.transactions, period])
+  }, [db.salesReports, period])
 
-  const paidTransactions = useMemo(
-    () => scopedTransactions.filter((t) => t.status === 'paid'),
-    [scopedTransactions]
+  const paidReports = useMemo(
+    () => scopedReports.filter((r) => r.status === 'paid'),
+    [scopedReports]
   )
 
   const metrics = useMemo(() => {
@@ -91,24 +91,25 @@ export function ReportsSettingsView({
       count: 0,
     }))
 
-    for (const tx of paidTransactions) {
-      const txTotal = Number(tx.total) || 0
-      const txDiscount = Number(tx.discountAmount) || 0
-      const txService = Number(tx.serviceChargeAmount) || 0
-      const txTax = Number(tx.taxAmount) || 0
+    for (const r of paidReports) {
+      const txTotal = Number(r.total) || 0
+      const txDiscount = Number(r.discountAmount) || 0
+      const txService = Number(r.serviceChargeAmount) || 0
+      const txTax = Number(r.taxAmount) || 0
 
       revenue += txTotal
       totalDiscount += txDiscount
       totalServiceCharge += txService
       totalTax += txTax
+      totalCost += Number(r.totalCost) || 0
 
-      const method = tx.payment?.method
+      const method = r.paymentMethod ?? r.payment?.method
       if (method && method in byPayment) {
         byPayment[method].count += 1
         byPayment[method].total += txTotal
       }
 
-      const d = new Date(tx.createdAt)
+      const d = new Date(r.createdAt)
       if (!Number.isNaN(d.getTime())) {
         const h = d.getHours()
         const bucket = hourBuckets[h]
@@ -118,11 +119,9 @@ export function ReportsSettingsView({
         }
       }
 
-      for (const item of tx.items ?? []) {
+      for (const item of r.items ?? []) {
         const qty = Number(item.quantity) || 0
-        const cost = Number(item.cost) || 0
         const unitPrice = Number(item.unitPrice) || 0
-        totalCost += cost * qty
         const key = item.productId || item.name
         const prev = itemMap.get(key) ?? {
           key,
@@ -138,8 +137,8 @@ export function ReportsSettingsView({
 
     const netSalesBeforeTax = revenue - totalTax - totalServiceCharge
     const grossProfit = netSalesBeforeTax - totalCost
-    const aov = paidTransactions.length > 0 ? Math.round(revenue / paidTransactions.length) : 0
-    const voidCount = scopedTransactions.filter((t) => t.status === 'void').length
+    const aov = paidReports.length > 0 ? Math.round(revenue / paidReports.length) : 0
+    const voidCount = scopedReports.filter((t) => t.status === 'void').length
 
     const topItems = Array.from(itemMap.values())
       .sort((a, b) => b.qty - a.qty || b.revenue - a.revenue)
@@ -154,29 +153,24 @@ export function ReportsSettingsView({
       totalDiscount,
       totalServiceCharge,
       totalTax,
-      paidCount: paidTransactions.length,
+      paidCount: paidReports.length,
       voidCount,
       byPayment,
       topItems,
       hourBuckets,
       maxHourly,
     }
-  }, [paidTransactions, scopedTransactions])
+  }, [paidReports, scopedReports])
 
   const activeShiftCashSales = useMemo(() => {
-    const activeId = db.activeShift.id
-    return db.transactions
-      .filter(
-        (t) =>
-          t.status === 'paid' &&
-          (t.shiftId === activeId || t.shiftId === 'shift-pending' || !t.shiftId)
-      )
+    return db.salesReports
+      .filter((t) => t.status === 'paid')
       .reduce((sum, t) => {
         if (t.payment.method === 'cash') return sum + (Number(t.total) || 0)
         if (t.payment.method === 'split') return sum + (Number(t.payment.cashPart) || 0)
         return sum
       }, 0)
-  }, [db.activeShift.id, db.transactions])
+  }, [db.salesReports])
 
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -277,7 +271,7 @@ export function ReportsSettingsView({
 
           <button
             type="button"
-            onClick={() => exportTransactionsToCsv(scopedTransactions)}
+            onClick={() => exportTransactionsToCsv(scopedReports)}
             className="px-3.5 py-2 rounded-[9px] border border-[#E4E4E0] bg-white hover:border-[#111111] text-[12.5px] font-semibold text-[#111111] flex items-center gap-1.5 cursor-pointer transition-colors"
           >
             <Download className="w-3.5 h-3.5" />
@@ -438,23 +432,23 @@ export function ReportsSettingsView({
 
           <div className="mt-5 pt-4 border-t border-[#EFECE8] space-y-2">
             <div className="text-[12px] font-bold text-[#64645F]">
-              Status Shift Aktif (Firestore)
+              Ringkasan Laporan Jualan (Firestore)
             </div>
             <div className="p-3 rounded-[10px] border border-[#E8E8E4] bg-[#FAFAF8] space-y-1 text-[12px]">
               <div className="flex justify-between gap-2">
-                <span className="text-[#64645F]">Kasir Shift</span>
-                <span className="font-semibold text-[#111111] truncate">
-                  {db.activeShift.cashierName || 'Shift Aktif'}
+                <span className="text-[#64645F]">Total Data Laporan</span>
+                <span className="font-semibold text-[#111111] tabular-nums">
+                  {db.salesReports.length} transaksi
                 </span>
               </div>
               <div className="flex justify-between gap-2">
-                <span className="text-[#64645F]">Buka Shift</span>
+                <span className="text-[#64645F]">Mulai Sesi Laci Kas</span>
                 <span className="font-medium text-[#111111] tabular-nums">
-                  {db.activeShift.id !== 'shift-pending' ? formatDateTime(db.activeShift.openedAt) : '-'}
+                  {formatDateTime(db.activeShift.openedAt)}
                 </span>
               </div>
               <div className="flex justify-between gap-2">
-                <span className="text-[#64645F]">Penjualan Tunai Shift</span>
+                <span className="text-[#64645F]">Penjualan Tunai (Laporan Jualan)</span>
                 <span className="font-bold text-[#0F7B47] tabular-nums">
                   {formatIDR(activeShiftCashSales)}
                 </span>
@@ -462,7 +456,7 @@ export function ReportsSettingsView({
             </div>
           </div>
 
-          {db.pastShifts.length > 0 && (
+          {false && db.pastShifts.length > 0 && (
             <div className="mt-5 pt-4 border-t border-[#EFECE8] space-y-2">
               <div className="text-[12px] font-bold text-[#64645F]">
                 Riwayat Tutup Shift Terakhir
@@ -779,7 +773,7 @@ export function ReportsSettingsView({
               Cadangan & Sinkronisasi Firestore
             </h3>
             <p className="text-[13px] text-[#64645F] leading-relaxed">
-              Seluruh data tersimpan langsung di Cloud Firestore (<code className="font-mono text-[11px] bg-[#F2F2EF] px-1.5 py-0.5 rounded">stores/{'{uid}'}</code>) dengan subcollection terpisah per halaman: <code className="font-mono text-[11px] bg-[#F2F2EF] px-1 rounded">kasir_holds</code>, <code className="font-mono text-[11px] bg-[#F2F2EF] px-1 rounded">pesanan_orders</code>, <code className="font-mono text-[11px] bg-[#F2F2EF] px-1 rounded">menu_products</code>, dan <code className="font-mono text-[11px] bg-[#F2F2EF] px-1 rounded">laporan_shifts</code>.
+              Seluruh data transaksi &amp; katalog tersimpan di Cloud Firestore (<code className="font-mono text-[11px] bg-[#F2F2EF] px-1.5 py-0.5 rounded">stores/{'{uid}'}</code>) dalam subcollection <code className="font-mono text-[11px] bg-[#F2F2EF] px-1 rounded">daftar_akun</code>, <code className="font-mono text-[11px] bg-[#F2F2EF] px-1 rounded">menu_products</code>, <code className="font-mono text-[11px] bg-[#F2F2EF] px-1 rounded">kasir_holds</code>, <code className="font-mono text-[11px] bg-[#F2F2EF] px-1 rounded">pesanan_orders</code>, dan <code className="font-mono text-[11px] bg-[#F2F2EF] px-1 rounded">laporan_jualan</code>. Pengaturan &amp; laci kas disimpan lokal di browser.
             </p>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">

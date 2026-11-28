@@ -153,12 +153,46 @@ export interface StoreSettings {
   qrisImageFallback?: string
 }
 
+export interface SalesReportEntry {
+  id: string
+  invoiceNumber: string
+  createdAt: string
+  orderType: OrderType
+  tableNumber: string
+  customerName: string
+  cashierName: string
+  paymentMethod: PaymentMethod
+  payment: PaymentBreakdown
+  subtotal: number
+  discountAmount: number
+  discountLabel?: string
+  serviceChargeRate: number
+  serviceChargeAmount: number
+  taxRate: number
+  taxAmount: number
+  total: number
+  totalCost: number
+  grossProfit: number
+  items: CartItem[]
+  status: TransactionStatus
+  voidReason?: string
+  voidedAt?: string
+}
+
+export interface StoreAccountProfile {
+  ownerUid: string
+  namaToko: string
+  email: string
+  passwordPolicyVerified: boolean
+}
+
 export interface PosDatabase {
   settings: StoreSettings
   categories: Category[]
   modifierGroups: ModifierGroup[]
   products: Product[]
   transactions: Transaction[]
+  salesReports: SalesReportEntry[]
   heldOrders: HeldOrder[]
   activeShift: ShiftSession
   pastShifts: ShiftSession[]

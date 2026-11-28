@@ -2,6 +2,7 @@ import type {
   CartItem,
   DiscountConfig,
   OrderType,
+  PaymentBreakdown,
   PaymentMethod,
   StoreSettings,
   Transaction,
@@ -235,7 +236,24 @@ export function buildReceiptPlainText(tx: Transaction, settings: StoreSettings):
   return lines.join('\n')
 }
 
-export function exportTransactionsToCsv(transactions: Transaction[]): void {
+export function exportTransactionsToCsv(
+  transactions: Array<{
+    invoiceNumber: string
+    createdAt: string
+    status: 'paid' | 'void'
+    orderType: OrderType
+    tableNumber: string
+    customerName: string
+    cashierName: string
+    payment: PaymentBreakdown
+    items: CartItem[]
+    subtotal: number
+    discountAmount: number
+    serviceChargeAmount: number
+    taxAmount: number
+    total: number
+  }>
+): void {
   const headers = [
     'No Invoice',
     'Waktu',

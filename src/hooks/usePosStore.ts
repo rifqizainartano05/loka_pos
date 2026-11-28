@@ -6,9 +6,7 @@ import {
   doc,
   getDoc,
   getDocs,
-  limit,
   onSnapshot,
-  query,
   serverTimestamp,
   setDoc,
   updateDoc,
@@ -32,12 +30,97 @@ import type {
   PaymentBreakdown,
   PosDatabase,
   Product,
+  SalesReportEntry,
   SelectedModifier,
   ShiftSession,
+  StoreAccountProfile,
   StoreSettings,
   Transaction,
 } from '../types'
 import { calculateCartTotals, generateInvoiceNumber, toIsoString } from '../utils/format'
+
+const HEX_COLOR_RE = /^#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6})$/
+
+function settingsStorageKey(uid: string): string {
+  return `loka_pos_settings_${uid}`
+}
+
+function shiftStorageKey(uid: string): string {
+  return `loka_pos_shift_${uid}`
+}
+
+function createFreshLocalShift(cashierName = ''): ShiftSession {
+  return {
+    id: `local-shift-${Date.now()}`,
+    openedAt: new Date().toISOString(),
+    cashierName,
+    openingCash: 0,
+    movements: [],
+    status: 'open',
+  }
+}
+
+function loadLocalSettings(uid: string): StoreSettings {
+  try {
+    const raw = localStorage.getItem(settingsStorageKey(uid))
+    if (!raw) return { ...DEFAULT_STORE_SETTINGS }
+    const parsed = JSON.parse(raw) as Partial<StoreSettings>
+    return {
+      ...DEFAULT_STORE_SETTINGS,
+      ...parsed,
+      tables:
+        Array.isArray(parsed.tables) && parsed.tables.length > 0
+          ? parsed.tables
+          : [...DEFAULT_STORE_SETTINGS.tables],
+    }
+  } catch {
+    return { ...DEFAULT_STORE_SETTINGS }
+  }
+}
+
+function saveLocalSettings(uid: string, next: StoreSettings): void {
+  try {
+    localStorage.setItem(settingsStorageKey(uid), JSON.stringify(next))
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function loadLocalShift(uid: string, cashierName = ''): ShiftSession {
+  try {
+    const raw = localStorage.getItem(shiftStorageKey(uid))
+    if (!raw) {
+      const fresh = createFreshLocalShift(cashierName)
+      localStorage.setItem(shiftStorageKey(uid), JSON.stringify(fresh))
+      return fresh
+    }
+    const parsed = JSON.parse(raw) as Partial<ShiftSession>
+    return {
+      id: typeof parsed.id === 'string' && parsed.id ? parsed.id : `local-shift-${Date.now()}`,
+      openedAt: typeof parsed.openedAt === 'string' ? parsed.openedAt : new Date().toISOString(),
+      cashierName: typeof parsed.cashierName === 'string' ? parsed.cashierName : cashierName,
+      openingCash: Math.max(0, Number(parsed.openingCash) || 0),
+      movements: Array.isArray(parsed.movements) ? parsed.movements : [],
+      status: 'open',
+    }
+  } catch {
+    return createFreshLocalShift(cashierName)
+  }
+}
+
+function saveLocalShift(uid: string, shift: ShiftSession): void {
+  try {
+    localStorage.setItem(shiftStorageKey(uid), JSON.stringify(shift))
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function resetLocalShift(uid: string, cashierName = ''): ShiftSession {
+  const fresh = createFreshLocalShift(cashierName)
+  saveLocalShift(uid, fresh)
+  return fresh
+}
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) {
@@ -51,7 +134,6 @@ function stripUndefined<T>(value: T): T {
   if (Array.isArray(value)) {
     return value.map((item) => stripUndefined(item)) as unknown as T
   }
-  // Preserve Firestore FieldValue sentinels (e.g. serverTimestamp()), Dates, etc.
   if (isPlainObject(value)) {
     const out: Record<string, unknown> = {}
     for (const [k, v] of Object.entries(value)) {
@@ -63,28 +145,6 @@ function stripUndefined<T>(value: T): T {
   }
   return value
 }
-
-function emptyDatabase(): PosDatabase {
-  return {
-    settings: { ...DEFAULT_STORE_SETTINGS },
-    categories: [],
-    modifierGroups: [],
-    products: [],
-    transactions: [],
-    heldOrders: [],
-    activeShift: {
-      id: 'shift-pending',
-      openedAt: new Date().toISOString(),
-      cashierName: '',
-      openingCash: 0,
-      movements: [],
-      status: 'open',
-    },
-    pastShifts: [],
-  }
-}
-
-const HEX_COLOR_RE = /^#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6})$/
 
 function normalizeCartItems(rawItems: unknown): CartItem[] {
   if (!Array.isArray(rawItems)) return []
@@ -196,20 +256,13 @@ function normalizeHeldOrder(docId: string, raw: Record<string, unknown>): HeldOr
   }
 }
 
-function normalizeTransaction(docId: string, raw: Record<string, unknown>): Transaction {
-  const orderType: OrderType =
-    raw.orderType === 'takeaway' || raw.orderType === 'delivery' ? raw.orderType : 'dine_in'
-  const kitchenStatus: KitchenStatus =
-    raw.kitchenStatus === 'ready' || raw.kitchenStatus === 'completed'
-      ? raw.kitchenStatus
-      : 'preparing'
-  const status = raw.status === 'void' ? 'void' : 'paid'
-  const rawPay = isPlainObject(raw.payment) ? raw.payment : {}
+function normalizePayment(rawPayValue: unknown): PaymentBreakdown {
+  const rawPay = isPlainObject(rawPayValue) ? rawPayValue : {}
   const method =
     rawPay.method === 'qris' || rawPay.method === 'card' || rawPay.method === 'split'
       ? rawPay.method
       : 'cash'
-  const payment: PaymentBreakdown = {
+  return {
     method,
     ...(rawPay.cashTendered !== undefined ? { cashTendered: Number(rawPay.cashTendered) || 0 } : {}),
     ...(rawPay.changeAmount !== undefined ? { changeAmount: Number(rawPay.changeAmount) || 0 } : {}),
@@ -220,6 +273,16 @@ function normalizeTransaction(docId: string, raw: Record<string, unknown>): Tran
       : {}),
     ...(typeof rawPay.referenceCode === 'string' ? { referenceCode: rawPay.referenceCode } : {}),
   }
+}
+
+function normalizeTransaction(docId: string, raw: Record<string, unknown>): Transaction {
+  const orderType: OrderType =
+    raw.orderType === 'takeaway' || raw.orderType === 'delivery' ? raw.orderType : 'dine_in'
+  const kitchenStatus: KitchenStatus =
+    raw.kitchenStatus === 'ready' || raw.kitchenStatus === 'completed'
+      ? raw.kitchenStatus
+      : 'preparing'
+  const status = raw.status === 'void' ? 'void' : 'paid'
   return {
     id: typeof raw.id === 'string' && raw.id.trim() ? raw.id : docId,
     invoiceNumber: typeof raw.invoiceNumber === 'string' && raw.invoiceNumber ? raw.invoiceNumber : docId,
@@ -238,7 +301,7 @@ function normalizeTransaction(docId: string, raw: Record<string, unknown>): Tran
     taxRate: Number(raw.taxRate) || 0,
     taxAmount: Number(raw.taxAmount) || 0,
     total: Number(raw.total) || 0,
-    payment,
+    payment: normalizePayment(raw.payment),
     kitchenStatus,
     status,
     voidReason: typeof raw.voidReason === 'string' ? raw.voidReason : undefined,
@@ -246,37 +309,57 @@ function normalizeTransaction(docId: string, raw: Record<string, unknown>): Tran
   }
 }
 
-function normalizeShift(docId: string, raw: Record<string, unknown>): ShiftSession {
-  const movements: CashMovement[] = Array.isArray(raw.movements)
-    ? raw.movements.map((m, idx) => {
-        const mv = isPlainObject(m) ? m : {}
-        return {
-          id: typeof mv.id === 'string' ? mv.id : `mov-${idx}`,
-          type: mv.type === 'in' ? 'in' : 'out',
-          amount: Math.max(0, Number(mv.amount) || 0),
-          reason: typeof mv.reason === 'string' ? mv.reason : '',
-          createdAt: toIsoString(mv.createdAt, new Date(0).toISOString()),
-          cashierName: typeof mv.cashierName === 'string' ? mv.cashierName : '',
-        }
-      })
-    : []
+function normalizeSalesReport(docId: string, raw: Record<string, unknown>): SalesReportEntry {
+  const orderType: OrderType =
+    raw.orderType === 'takeaway' || raw.orderType === 'delivery' ? raw.orderType : 'dine_in'
+  const payment = normalizePayment(raw.payment)
+  const items = normalizeCartItems(raw.items)
+  const subtotal = Number(raw.subtotal) || 0
+  const discountAmount = Number(raw.discountAmount) || 0
+  const serviceChargeRate = Number(raw.serviceChargeRate) || 0
+  const serviceChargeAmount = Number(raw.serviceChargeAmount) || 0
+  const taxRate = Number(raw.taxRate) || 0
+  const taxAmount = Number(raw.taxAmount) || 0
+  const total = Number(raw.total) || 0
+  const totalCost =
+    raw.totalCost !== undefined
+      ? Math.max(0, Number(raw.totalCost) || 0)
+      : items.reduce((sum, i) => sum + i.cost * i.quantity, 0)
+  const grossProfit =
+    raw.grossProfit !== undefined
+      ? Number(raw.grossProfit) || 0
+      : total - taxAmount - serviceChargeAmount - totalCost
   return {
     id: typeof raw.id === 'string' && raw.id.trim() ? raw.id : docId,
-    openedAt: toIsoString(raw.openedAt ?? raw.serverOpenedAt, new Date(0).toISOString()),
-    closedAt: raw.closedAt ? toIsoString(raw.closedAt) : undefined,
+    invoiceNumber: typeof raw.invoiceNumber === 'string' && raw.invoiceNumber ? raw.invoiceNumber : docId,
+    createdAt: toIsoString(raw.createdAt ?? raw.serverCreatedAt, new Date(0).toISOString()),
+    orderType,
+    tableNumber: typeof raw.tableNumber === 'string' ? raw.tableNumber : '',
+    customerName: typeof raw.customerName === 'string' ? raw.customerName : '',
     cashierName: typeof raw.cashierName === 'string' ? raw.cashierName : '',
-    openingCash: Math.max(0, Number(raw.openingCash) || 0),
-    closingCashActual:
-      raw.closingCashActual !== undefined ? Number(raw.closingCashActual) || 0 : undefined,
-    movements,
-    status: raw.status === 'closed' ? 'closed' : 'open',
+    paymentMethod: payment.method,
+    payment,
+    subtotal,
+    discountAmount,
+    discountLabel: typeof raw.discountLabel === 'string' ? raw.discountLabel : undefined,
+    serviceChargeRate,
+    serviceChargeAmount,
+    taxRate,
+    taxAmount,
+    total,
+    totalCost,
+    grossProfit,
+    items,
+    status: raw.status === 'void' ? 'void' : 'paid',
+    voidReason: typeof raw.voidReason === 'string' ? raw.voidReason : undefined,
+    voidedAt: raw.voidedAt ? toIsoString(raw.voidedAt) : undefined,
   }
 }
 
 export interface StoreProfile {
   ownerUid?: string
+  namaToko?: string
   email?: string
-  phoneNumber?: string
   displayName?: string
   ownerName?: string
   namaPemilik?: string
@@ -284,13 +367,15 @@ export interface StoreProfile {
 
 export function usePosStore(user: User | null) {
   const [storeProfile, setStoreProfile] = useState<StoreProfile | null>(null)
+  const [accountProfile, setAccountProfile] = useState<StoreAccountProfile | null>(null)
   const [settings, setSettings] = useState<StoreSettings>({ ...DEFAULT_STORE_SETTINGS })
+  const [activeShift, setActiveShift] = useState<ShiftSession>(() => createFreshLocalShift())
   const [categories, setCategories] = useState<Category[]>([])
   const [modifierGroups, setModifierGroups] = useState<ModifierGroup[]>([])
   const [products, setProducts] = useState<Product[]>([])
   const [transactions, setTransactions] = useState<Transaction[]>([])
+  const [salesReports, setSalesReports] = useState<SalesReportEntry[]>([])
   const [heldOrders, setHeldOrders] = useState<HeldOrder[]>([])
-  const [shifts, setShifts] = useState<ShiftSession[]>([])
   const [loading, setLoading] = useState<boolean>(true)
   const [firestoreError, setFirestoreError] = useState<string>('')
 
@@ -302,13 +387,15 @@ export function usePosStore(user: User | null) {
       setLoading(false)
       setFirestoreError('')
       setStoreProfile(null)
+      setAccountProfile(null)
       setSettings({ ...DEFAULT_STORE_SETTINGS })
+      setActiveShift(createFreshLocalShift())
       setCategories([])
       setModifierGroups([])
       setProducts([])
       setTransactions([])
+      setSalesReports([])
       setHeldOrders([])
-      setShifts([])
       categoryCreatedAtRef.current.clear()
       productCreatedAtRef.current.clear()
       return
@@ -317,8 +404,11 @@ export function usePosStore(user: User | null) {
     let cancelled = false
     const uid = user.uid
     const storeRef = doc(firestoreDb, 'stores', uid)
-    const settingsConfigRef = doc(firestoreDb, 'stores', uid, 'laporan_settings', 'config')
+    const accountDocRef = doc(firestoreDb, 'stores', uid, 'daftar_akun', 'profil')
 
+    const initialSettings = loadLocalSettings(uid)
+    setSettings(initialSettings)
+    setActiveShift(loadLocalShift(uid, initialSettings.cashierName))
     setLoading(true)
     setFirestoreError('')
 
@@ -329,90 +419,66 @@ export function usePosStore(user: User | null) {
         if (pendingName) {
           clearPendingOwnerName()
         }
-        const resolvedDisplayName = user.displayName?.trim() || pendingName || ''
+        const rawNamaToko = (
+          pendingName ||
+          user.displayName?.trim() ||
+          (user.email ? user.email.split('@')[0] : 'Toko Loka')
+        )
+          .replace(/[<>\\{}]/g, '')
+          .trim()
+        const safeNamaToko =
+          rawNamaToko.length >= 2 ? rawNamaToko.slice(0, 80) : `${rawNamaToko || 'Toko'} POS`
+        const safeEmail = (user.email ?? '').trim().toLowerCase()
 
         currentStep = 'store:get'
         const storeSnap = await getDoc(storeRef)
         if (!storeSnap.exists()) {
           currentStep = 'store:set'
-          try {
-            await setDoc(
-              storeRef,
-              stripUndefined({
-                ownerUid: uid,
-                email: user.email ?? '',
-                phoneNumber: user.phoneNumber ?? '',
-                displayName: resolvedDisplayName,
-                createdAt: serverTimestamp(),
-                updatedAt: serverTimestamp(),
-              })
-            )
-          } catch (storeCreateErr) {
-            const errCode = (storeCreateErr as { code?: string })?.code
-            if (errCode === 'permission-denied') {
-              currentStep = 'store:fallback-update'
-              await updateDoc(
-                storeRef,
-                stripUndefined({
-                  email: user.email ?? '',
-                  phoneNumber: user.phoneNumber ?? '',
-                  displayName: resolvedDisplayName,
-                  updatedAt: serverTimestamp(),
-                })
-              )
-            } else {
-              throw storeCreateErr
-            }
-          }
-        } else {
-          const existing = storeSnap.data() as StoreProfile
-          const nextEmail = user.email || existing.email || ''
-          const nextPhone = user.phoneNumber || existing.phoneNumber || ''
-          const nextDisplayName = resolvedDisplayName || existing.displayName || ''
-          if (
-            nextEmail !== (existing.email ?? '') ||
-            nextPhone !== (existing.phoneNumber ?? '') ||
-            nextDisplayName !== (existing.displayName ?? '')
-          ) {
-            currentStep = 'store:update'
-            await updateDoc(
-              storeRef,
-              stripUndefined({
-                email: nextEmail,
-                phoneNumber: nextPhone,
-                displayName: nextDisplayName,
-                updatedAt: serverTimestamp(),
-              })
-            )
-          }
-        }
-
-        currentStep = 'settings:get'
-        const configSnap = await getDoc(settingsConfigRef)
-        if (!configSnap.exists()) {
-          currentStep = 'settings:set'
-          await setDoc(settingsConfigRef, {
-            ...DEFAULT_STORE_SETTINGS,
+          await setDoc(storeRef, {
+            ownerUid: uid,
+            namaToko: safeNamaToko,
+            email: safeEmail,
+            createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           })
+        } else {
+          const existing = storeSnap.data() as StoreProfile
+          const existingName =
+            existing.namaToko?.trim() || existing.displayName?.trim() || existing.ownerName?.trim() || ''
+          const nextName = pendingName ? safeNamaToko : existingName || safeNamaToko
+          const nextEmail = safeEmail || (existing.email ?? '').trim().toLowerCase()
+          if (
+            nextName !== (existing.namaToko ?? '') ||
+            nextEmail !== (existing.email ?? '')
+          ) {
+            currentStep = 'store:update'
+            await updateDoc(storeRef, {
+              namaToko: nextName,
+              email: nextEmail,
+              updatedAt: serverTimestamp(),
+            })
+          }
         }
 
-        // Only ensure an open cash shift session exists (never inject dummy categories, modifiers, products, or transactions).
-        currentStep = 'shifts:get'
-        const shiftSnap = await getDocs(
-          query(collection(firestoreDb, 'stores', uid, 'laporan_shifts'), limit(1))
-        )
-        if (shiftSnap.empty) {
-          currentStep = 'shifts:set'
-          const initialShiftId = `shift-${Date.now()}`
-          await setDoc(doc(firestoreDb, 'stores', uid, 'laporan_shifts', initialShiftId), {
-            id: initialShiftId,
-            openedAt: new Date().toISOString(),
-            serverOpenedAt: serverTimestamp(),
-            cashierName: '',
-            openingCash: 0,
-            movements: [],
-            status: 'open',
+        // Single registration subcollection: stores/{uid}/daftar_akun/profil
+        currentStep = 'daftar_akun:get'
+        const accountSnap = await getDoc(accountDocRef)
+        if (!accountSnap.exists()) {
+          currentStep = 'daftar_akun:set'
+          await setDoc(accountDocRef, {
+            ownerUid: uid,
+            namaToko: safeNamaToko,
+            email: safeEmail,
+            passwordPolicyVerified: true,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          })
+        } else if (pendingName) {
+          currentStep = 'daftar_akun:update'
+          await updateDoc(accountDocRef, {
+            namaToko: safeNamaToko,
+            email: safeEmail,
+            updatedAt: serverTimestamp(),
           })
         }
       } catch (err) {
@@ -420,12 +486,15 @@ export function usePosStore(user: User | null) {
         if (!cancelled) {
           const msg = err instanceof Error ? err.message : 'Gagal menghubungkan ke Firestore.'
           setFirestoreError(`[${currentStep}] ${msg}`)
+        }
+      } finally {
+        if (!cancelled) {
           setLoading(false)
         }
       }
     }
 
-    bootstrapStore()
+    void bootstrapStore()
 
     const reportListenError = (label: string, err: { message: string }) => {
       console.error('[Loka POS Firestore listen]', label, err)
@@ -444,22 +513,19 @@ export function usePosStore(user: User | null) {
       }
     )
 
-    const unsubSettings = onSnapshot(
-      settingsConfigRef,
+    const unsubAccount = onSnapshot(
+      accountDocRef,
       (snap) => {
         if (snap.exists()) {
-          const data = snap.data() as Partial<StoreSettings>
-          setSettings({ ...DEFAULT_STORE_SETTINGS, ...data })
+          setAccountProfile(snap.data() as StoreAccountProfile)
         }
-        setLoading(false)
       },
       (err) => {
-        reportListenError('settings', err)
-        setLoading(false)
+        reportListenError('daftar_akun', err)
       }
     )
 
-    // Halaman Menu & Stok subcollections (listen without orderBy so manual Firestore docs lacking ordering fields are never dropped)
+    // Halaman Menu & Stok subcollections
     const unsubCategories = onSnapshot(
       collection(firestoreDb, 'stores', uid, 'menu_categories'),
       (snap) => {
@@ -537,49 +603,44 @@ export function usePosStore(user: User | null) {
       }
     )
 
-    // Halaman Laporan & Shift subcollection
-    const unsubShifts = onSnapshot(
-      collection(firestoreDb, 'stores', uid, 'laporan_shifts'),
+    // Halaman Laporan unified subcollection: laporan_jualan
+    const unsubSalesReports = onSnapshot(
+      collection(firestoreDb, 'stores', uid, 'laporan_jualan'),
       (snap) => {
         const list = snap.docs
-          .map((d) => normalizeShift(d.id, d.data() as Record<string, unknown>))
-          .sort((a, b) => b.openedAt.localeCompare(a.openedAt))
-        setShifts(list)
+          .map((d) => normalizeSalesReport(d.id, d.data() as Record<string, unknown>))
+          .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+        setSalesReports(list)
       },
       (err) => {
-        reportListenError('shifts', err)
+        reportListenError('laporan_jualan', err)
       }
     )
 
     return () => {
       cancelled = true
       unsubStore()
-      unsubSettings()
+      unsubAccount()
       unsubCategories()
       unsubModifiers()
       unsubProducts()
       unsubHeld()
       unsubOrders()
-      unsubShifts()
+      unsubSalesReports()
     }
   }, [user])
 
   const ownerName =
+    accountProfile?.namaToko?.trim() ||
+    storeProfile?.namaToko?.trim() ||
     storeProfile?.ownerName?.trim() ||
     storeProfile?.namaPemilik?.trim() ||
     storeProfile?.displayName?.trim() ||
     user?.displayName?.trim() ||
+    accountProfile?.email?.trim() ||
     storeProfile?.email?.trim() ||
     user?.email?.trim() ||
-    storeProfile?.phoneNumber?.trim() ||
-    user?.phoneNumber?.trim() ||
     ''
-
-  const activeShift: ShiftSession =
-    shifts.find((s) => s.status === 'open') ??
-    emptyDatabase().activeShift
-
-  const pastShifts: ShiftSession[] = shifts.filter((s) => s.status === 'closed')
 
   const db: PosDatabase = {
     settings,
@@ -587,9 +648,10 @@ export function usePosStore(user: User | null) {
     modifierGroups,
     products,
     transactions,
+    salesReports,
     heldOrders,
     activeShift,
-    pastShifts,
+    pastShifts: [],
   }
 
   const completeSale = useCallback(
@@ -606,16 +668,17 @@ export function usePosStore(user: User | null) {
       const totals = calculateCartTotals(params.items, params.discount, settings)
       const invoiceNumber = generateInvoiceNumber(transactions)
       const txId = `tx-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+      const createdAt = new Date().toISOString()
 
       const newTx: Transaction = {
         id: txId,
         invoiceNumber,
-        createdAt: new Date().toISOString(),
+        createdAt,
         orderType: params.orderType,
         tableNumber: params.orderType === 'dine_in' ? params.tableNumber : '',
         customerName: params.customerName.trim(),
         cashierName: settings.cashierName.trim(),
-        shiftId: activeShift.id,
+        shiftId: activeShift.id || 'local-shift',
         items: params.items,
         subtotal: totals.subtotal,
         discountAmount: totals.discountAmount,
@@ -630,6 +693,12 @@ export function usePosStore(user: User | null) {
         status: 'paid',
       }
 
+      const totalCost = params.items.reduce(
+        (sum, item) => sum + (Number(item.cost) || 0) * (Number(item.quantity) || 0),
+        0
+      )
+      const grossProfit = totals.total - totals.taxAmount - totals.serviceChargeAmount - totalCost
+
       const qtyByProduct = new Map<string, number>()
       for (const item of params.items) {
         qtyByProduct.set(item.productId, (qtyByProduct.get(item.productId) ?? 0) + item.quantity)
@@ -641,6 +710,34 @@ export function usePosStore(user: User | null) {
         stripUndefined({
           ...newTx,
           serverCreatedAt: serverTimestamp(),
+        })
+      )
+
+      batch.set(
+        doc(firestoreDb, 'stores', uid, 'laporan_jualan', txId),
+        stripUndefined({
+          id: txId,
+          invoiceNumber,
+          createdAt,
+          serverCreatedAt: serverTimestamp(),
+          orderType: newTx.orderType,
+          tableNumber: newTx.tableNumber,
+          customerName: newTx.customerName,
+          cashierName: newTx.cashierName,
+          paymentMethod: newTx.payment.method,
+          payment: newTx.payment,
+          subtotal: newTx.subtotal,
+          discountAmount: newTx.discountAmount,
+          discountLabel: newTx.discountLabel,
+          serviceChargeRate: newTx.serviceChargeRate,
+          serviceChargeAmount: newTx.serviceChargeAmount,
+          taxRate: newTx.taxRate,
+          taxAmount: newTx.taxAmount,
+          total: newTx.total,
+          totalCost,
+          grossProfit,
+          items: newTx.items,
+          status: 'paid',
         })
       )
 
@@ -674,13 +771,24 @@ export function usePosStore(user: User | null) {
         restoreQty.set(item.productId, (restoreQty.get(item.productId) ?? 0) + item.quantity)
       }
 
+      const voidReason = reason.trim() || 'Dibatalkan kasir'
+      const voidedAt = new Date().toISOString()
+
       const batch = writeBatch(firestoreDb)
       batch.update(doc(firestoreDb, 'stores', uid, 'pesanan_orders', txId), {
         status: 'void',
         kitchenStatus: 'completed',
-        voidReason: reason.trim() || 'Dibatalkan kasir',
-        voidedAt: new Date().toISOString(),
+        voidReason,
+        voidedAt,
       })
+
+      if (salesReports.some((r) => r.id === txId)) {
+        batch.update(doc(firestoreDb, 'stores', uid, 'laporan_jualan', txId), {
+          status: 'void',
+          voidReason,
+          voidedAt,
+        })
+      }
 
       for (const prod of products) {
         if (!prod.trackStock) continue
@@ -696,7 +804,7 @@ export function usePosStore(user: User | null) {
 
       await batch.commit()
     },
-    [user, transactions, products]
+    [user, transactions, salesReports, products]
   )
 
   const updateKitchenStatus = useCallback(
@@ -919,31 +1027,25 @@ export function usePosStore(user: User | null) {
     [user]
   )
 
+  // Settings stay purely in localStorage (no laporan_settings in Firebase)
   const updateSettings = useCallback(
     async (partial: Partial<StoreSettings>) => {
       if (!user) return
-      const uid = user.uid
-      const nextSettings = { ...settings, ...partial }
-      await setDoc(
-        doc(firestoreDb, 'stores', uid, 'laporan_settings', 'config'),
-        stripUndefined({
-          ...nextSettings,
-          updatedAt: serverTimestamp(),
-        })
-      )
-      if (
-        partial.cashierName !== undefined &&
-        activeShift.status === 'open' &&
-        activeShift.id !== 'shift-pending'
-      ) {
-        await updateDoc(doc(firestoreDb, 'stores', uid, 'laporan_shifts', activeShift.id), {
-          cashierName: partial.cashierName,
+      const nextSettings: StoreSettings = { ...settings, ...partial }
+      setSettings(nextSettings)
+      saveLocalSettings(user.uid, nextSettings)
+      if (partial.cashierName !== undefined) {
+        setActiveShift((prev) => {
+          const nextShift = { ...prev, cashierName: partial.cashierName ?? '' }
+          saveLocalShift(user.uid, nextShift)
+          return nextShift
         })
       }
     },
-    [user, settings, activeShift.id, activeShift.status]
+    [user, settings]
   )
 
+  // Cash drawer shift movements stay purely in localStorage (no laporan_shifts in Firebase)
   const addCashMovement = useCallback(
     async (type: 'in' | 'out', amount: number, reason: string) => {
       if (!user || amount <= 0) return
@@ -955,45 +1057,38 @@ export function usePosStore(user: User | null) {
         createdAt: new Date().toISOString(),
         cashierName: settings.cashierName.trim(),
       }
-      let targetShiftId = activeShift.id
-      let existingMovements = activeShift.movements
-      if (activeShift.status !== 'open' || targetShiftId === 'shift-pending') {
-        targetShiftId = `shift-${Date.now()}`
-        existingMovements = []
-        await setDoc(doc(firestoreDb, 'stores', user.uid, 'laporan_shifts', targetShiftId), {
-          id: targetShiftId,
-          openedAt: new Date().toISOString(),
-          serverOpenedAt: serverTimestamp(),
-          cashierName: settings.cashierName.trim(),
-          openingCash: 0,
-          movements: [],
-          status: 'open',
-        })
-      }
-      await updateDoc(
-        doc(firestoreDb, 'stores', user.uid, 'laporan_shifts', targetShiftId),
-        stripUndefined({
-          movements: [movement, ...existingMovements],
-        })
-      )
+      setActiveShift((prev) => {
+        const nextShift: ShiftSession = {
+          ...prev,
+          movements: [movement, ...prev.movements],
+        }
+        saveLocalShift(user.uid, nextShift)
+        return nextShift
+      })
     },
-    [user, activeShift, settings.cashierName]
+    [user, settings.cashierName]
   )
 
-  const deleteUserTransactions = useCallback(async (uid: string) => {
-    const [ordersSnap, holdsSnap, shiftsSnap] = await Promise.all([
-      getDocs(collection(firestoreDb, 'stores', uid, 'pesanan_orders')),
-      getDocs(collection(firestoreDb, 'stores', uid, 'kasir_holds')),
-      getDocs(collection(firestoreDb, 'stores', uid, 'laporan_shifts')),
-    ])
+  const deleteUserTransactions = useCallback(
+    async (uid: string) => {
+      const [ordersSnap, holdsSnap, reportsSnap] = await Promise.all([
+        getDocs(collection(firestoreDb, 'stores', uid, 'pesanan_orders')),
+        getDocs(collection(firestoreDb, 'stores', uid, 'kasir_holds')),
+        getDocs(collection(firestoreDb, 'stores', uid, 'laporan_jualan')),
+      ])
 
-    const refs = [...ordersSnap.docs, ...holdsSnap.docs, ...shiftsSnap.docs].map((d) => d.ref)
-    for (let i = 0; i < refs.length; i += 450) {
-      const batch = writeBatch(firestoreDb)
-      refs.slice(i, i + 450).forEach((ref) => batch.delete(ref))
-      await batch.commit()
-    }
-  }, [])
+      const refs = [...ordersSnap.docs, ...holdsSnap.docs, ...reportsSnap.docs].map((d) => d.ref)
+      for (let i = 0; i < refs.length; i += 450) {
+        const batch = writeBatch(firestoreDb)
+        refs.slice(i, i + 450).forEach((ref) => batch.delete(ref))
+        await batch.commit()
+      }
+
+      const fresh = resetLocalShift(uid, settings.cashierName)
+      setActiveShift(fresh)
+    },
+    [settings.cashierName]
+  )
 
   const closeShiftAndReset = useCallback(async () => {
     if (!user) return
@@ -1002,41 +1097,23 @@ export function usePosStore(user: User | null) {
 
   const clearTransactionsOnly = useCallback(async () => {
     if (!user) return
-    const uid = user.uid
-    await deleteUserTransactions(uid)
-
-    const freshShiftId = `shift-${Date.now()}`
-    const batch = writeBatch(firestoreDb)
-    batch.set(doc(firestoreDb, 'stores', uid, 'laporan_shifts', freshShiftId), {
-      id: freshShiftId,
-      openedAt: new Date().toISOString(),
-      serverOpenedAt: serverTimestamp(),
-      cashierName: settings.cashierName,
-      openingCash: 0,
-      movements: [],
-      status: 'open',
-    })
-
-    await batch.commit()
-  }, [user, settings.cashierName, deleteUserTransactions])
+    await deleteUserTransactions(user.uid)
+  }, [user, deleteUserTransactions])
 
   const importDatabase = useCallback(
     async (nextDb: PosDatabase) => {
       if (!user) return
       const uid = user.uid
+
+      if (nextDb.settings) {
+        const nextSettings = { ...DEFAULT_STORE_SETTINGS, ...nextDb.settings }
+        setSettings(nextSettings)
+        saveLocalSettings(uid, nextSettings)
+      }
+
       const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = []
       const existingTxIds = new Set(transactions.map((t) => t.id))
-
-      ops.push((batch) =>
-        batch.set(
-          doc(firestoreDb, 'stores', uid, 'laporan_settings', 'config'),
-          stripUndefined({
-            ...DEFAULT_STORE_SETTINGS,
-            ...nextDb.settings,
-            updatedAt: serverTimestamp(),
-          })
-        )
-      )
+      const existingReportIds = new Set(salesReports.map((r) => r.id))
 
       for (const cat of nextDb.categories ?? []) {
         const hasCreatedAt = categoryCreatedAtRef.current.get(cat.id) ?? false
@@ -1080,37 +1157,81 @@ export function usePosStore(user: User | null) {
       }
 
       for (const tx of (nextDb.transactions ?? []).slice(0, 200)) {
-        if (existingTxIds.has(tx.id) || !Array.isArray(tx.items) || tx.items.length === 0) continue
-        ops.push((batch) =>
-          batch.set(
-            doc(firestoreDb, 'stores', uid, 'pesanan_orders', tx.id),
-            stripUndefined({
-              id: tx.id,
-              invoiceNumber: tx.invoiceNumber,
-              createdAt: tx.createdAt,
-              serverCreatedAt: serverTimestamp(),
-              orderType: tx.orderType,
-              tableNumber: tx.tableNumber ?? '',
-              customerName: tx.customerName ?? '',
-              cashierName: tx.cashierName ?? '',
-              shiftId: tx.shiftId || 'shift-imported',
-              items: tx.items,
-              subtotal: Number(tx.subtotal) || 0,
-              discountAmount: Number(tx.discountAmount) || 0,
-              discountLabel: tx.discountLabel,
-              serviceChargeRate: Number(tx.serviceChargeRate) || 0,
-              serviceChargeAmount: Number(tx.serviceChargeAmount) || 0,
-              taxRate: Number(tx.taxRate) || 0,
-              taxAmount: Number(tx.taxAmount) || 0,
-              total: Number(tx.total) || 0,
-              payment: tx.payment,
-              kitchenStatus: tx.kitchenStatus ?? 'completed',
-              status: tx.status ?? 'paid',
-              voidReason: tx.voidReason,
-              voidedAt: tx.voidedAt,
-            })
+        if (!Array.isArray(tx.items) || tx.items.length === 0) continue
+        if (!existingTxIds.has(tx.id)) {
+          ops.push((batch) =>
+            batch.set(
+              doc(firestoreDb, 'stores', uid, 'pesanan_orders', tx.id),
+              stripUndefined({
+                id: tx.id,
+                invoiceNumber: tx.invoiceNumber,
+                createdAt: tx.createdAt,
+                serverCreatedAt: serverTimestamp(),
+                orderType: tx.orderType,
+                tableNumber: tx.tableNumber ?? '',
+                customerName: tx.customerName ?? '',
+                cashierName: tx.cashierName ?? '',
+                shiftId: tx.shiftId || 'local-shift',
+                items: tx.items,
+                subtotal: Number(tx.subtotal) || 0,
+                discountAmount: Number(tx.discountAmount) || 0,
+                discountLabel: tx.discountLabel,
+                serviceChargeRate: Number(tx.serviceChargeRate) || 0,
+                serviceChargeAmount: Number(tx.serviceChargeAmount) || 0,
+                taxRate: Number(tx.taxRate) || 0,
+                taxAmount: Number(tx.taxAmount) || 0,
+                total: Number(tx.total) || 0,
+                payment: tx.payment,
+                kitchenStatus: tx.kitchenStatus ?? 'completed',
+                status: tx.status ?? 'paid',
+                voidReason: tx.voidReason,
+                voidedAt: tx.voidedAt,
+              })
+            )
           )
-        )
+        }
+        if (!existingReportIds.has(tx.id)) {
+          const totalCost = tx.items.reduce(
+            (sum, i) => sum + (Number(i.cost) || 0) * (Number(i.quantity) || 0),
+            0
+          )
+          const subtotal = Number(tx.subtotal) || 0
+          const discountAmount = Number(tx.discountAmount) || 0
+          const serviceChargeAmount = Number(tx.serviceChargeAmount) || 0
+          const taxAmount = Number(tx.taxAmount) || 0
+          const total = Number(tx.total) || 0
+          ops.push((batch) =>
+            batch.set(
+              doc(firestoreDb, 'stores', uid, 'laporan_jualan', tx.id),
+              stripUndefined({
+                id: tx.id,
+                invoiceNumber: tx.invoiceNumber,
+                createdAt: tx.createdAt,
+                serverCreatedAt: serverTimestamp(),
+                orderType: tx.orderType,
+                tableNumber: tx.tableNumber ?? '',
+                customerName: tx.customerName ?? '',
+                cashierName: tx.cashierName ?? '',
+                paymentMethod: tx.payment?.method ?? 'cash',
+                payment: tx.payment,
+                subtotal,
+                discountAmount,
+                discountLabel: tx.discountLabel,
+                serviceChargeRate: Number(tx.serviceChargeRate) || 0,
+                serviceChargeAmount,
+                taxRate: Number(tx.taxRate) || 0,
+                taxAmount,
+                total,
+                totalCost,
+                grossProfit: total - taxAmount - serviceChargeAmount - totalCost,
+                items: tx.items,
+                status: tx.status ?? 'paid',
+                voidReason: tx.voidReason,
+                voidedAt: tx.voidedAt,
+              })
+            )
+          )
+        }
       }
 
       for (let i = 0; i < ops.length; i += 400) {
@@ -1119,7 +1240,7 @@ export function usePosStore(user: User | null) {
         await batch.commit()
       }
     },
-    [user, transactions, buildProductPayload]
+    [user, transactions, salesReports, buildProductPayload]
   )
 
   return {

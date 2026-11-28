@@ -14,30 +14,23 @@ service cloud.firestore {
     // Document ID: {userId} (must match request.auth.uid)
     // Fields:
     //   - ownerUid: string (required, immutable, must equal userId / request.auth.uid)
-    //   - email: string (required, max 254 chars; '' for phone auth or valid email)
-    //   - phoneNumber: string (required, max 32 chars; '' or E.164 phone)
-    //   - displayName: string (required, max 120 chars)
-    //   - ownerName: string (optional, max 120 chars)
-    //   - namaPemilik: string (optional, max 120 chars)
+    //   - namaToko: string (required, 2..80 chars, no < > \ { }, non-blank)
+    //   - email: string (required, valid email <= 254 chars; matches auth token email if present)
     //   - createdAt: timestamp (required, immutable, == request.time on create)
     //   - updatedAt: timestamp (required, == request.time on create and update)
+    //   - displayName: string (optional legacy field on update only, 0..120 chars)
+    //   - phoneNumber: string (optional legacy field on update only, 0..32 chars)
+    //   - ownerName: string (optional legacy field on update only, 0..120 chars)
+    //   - namaPemilik: string (optional legacy field on update only, 0..120 chars)
     //
-    // Subcollection: stores/{userId}/laporan_settings
-    // Document ID: config (singleton settings document)
+    // Subcollection: stores/{userId}/daftar_akun
+    // Document ID: 'profil' (canonical singleton account registration profile)
     // Fields:
-    //   - storeName: string (required, 0..120 chars)
-    //   - tagline: string (required, 0..200 chars)
-    //   - address: string (required, 0..300 chars)
-    //   - phone: string (required, 0..40 chars)
-    //   - receiptFooter: string (required, 0..500 chars)
-    //   - cashierName: string (required, 0..100 chars)
-    //   - taxEnabled: bool (required)
-    //   - taxRate: number (required, 0..100)
-    //   - serviceChargeEnabled: bool (required)
-    //   - serviceChargeRate: number (required, 0..100)
-    //   - tables: list<string> (required, 1..100 items, tables[0] 1..50 chars, tail checked string)
-    //   - qrisPayload: string (optional, 0..2000 chars)
-    //   - qrisImageFallback: string (optional, '' or http(s) URL <= 2048 or raster data:image/* <= 850000 chars)
+    //   - ownerUid: string (required, immutable, must equal userId / request.auth.uid)
+    //   - namaToko: string (required, 2..80 chars, no < > \ { }, non-blank)
+    //   - email: string (required, valid email <= 254 chars; matches auth token email if present)
+    //   - passwordPolicyVerified: bool (required, must equal true)
+    //   - createdAt: timestamp (required, immutable, == request.time on create)
     //   - updatedAt: timestamp (required, == request.time on create and update)
     //
     // Subcollection: stores/{userId}/menu_categories
@@ -102,34 +95,49 @@ service cloud.firestore {
     //   - tableNumber: string (required, immutable, 0..60 chars)
     //   - customerName: string (required, immutable, 0..100 chars)
     //   - cashierName: string (required, immutable, 0..100 chars)
-    //   - shiftId: string (required, immutable, 1..64 chars)
+    //   - shiftId: string (required, immutable, 0..64 chars)
     //   - items: list<CartItem> (required, immutable, 1..200 items; items[0] deeply validated, tail checked map)
-    //   - subtotal: number (required, immutable, 0..1000000000)
+    //   - subtotal: number (required, immutable, >= 0)
     //   - discountAmount: number (required, immutable, 0..subtotal)
     //   - discountLabel: string (optional, immutable, 0..100 chars)
     //   - serviceChargeRate: number (required, immutable, 0..100)
-    //   - serviceChargeAmount: number (required, immutable, 0..1000000000)
+    //   - serviceChargeAmount: number (required, immutable, >= 0)
     //   - taxRate: number (required, immutable, 0..100)
-    //   - taxAmount: number (required, immutable, 0..1000000000)
-    //   - total: number (required, immutable, 0..1000000000)
+    //   - taxAmount: number (required, immutable, >= 0)
+    //   - total: number (required, immutable, >= 0)
     //   - payment: map<PaymentBreakdown> (required, immutable)
     //   - kitchenStatus: string (required, 'preparing' | 'ready' | 'completed')
     //   - status: string (required, 'paid' | 'void'; transitions only paid -> void)
     //   - voidReason: string (optional on create if paid, required on void, 1..500 chars)
     //   - voidedAt: string (optional on create if paid, required on void, ISO 8601 max 40 chars)
     //
-    // Subcollection: stores/{userId}/laporan_shifts
-    // Document ID: {shiftId}
+    // Subcollection: stores/{userId}/laporan_jualan
+    // Document ID: {reportId}
     // Fields:
-    //   - id: string (required, immutable, == shiftId, 1..64 chars)
-    //   - openedAt: string (required, immutable, ISO 8601 date string, max 40 chars)
-    //   - serverOpenedAt: timestamp (required, immutable, == request.time on create)
-    //   - closedAt: string (optional on open, required on closed, ISO 8601 max 40 chars)
-    //   - cashierName: string (required, 0..100 chars; mutable only while open)
-    //   - openingCash: number (required, immutable, 0..1000000000)
-    //   - closingCashActual: number (optional on open, required on closed, 0..1000000000)
-    //   - movements: list<CashMovement> (required, 0..500 items; movements[0] validated, tail checked map; append-only while open)
-    //   - status: string (required, 'open' | 'closed'; transitions only open -> closed)
+    //   - id: string (required, immutable, == reportId, 1..64 chars)
+    //   - invoiceNumber: string (required, immutable, 1..40 chars)
+    //   - createdAt: string (required, immutable, ISO 8601 date string, max 40 chars)
+    //   - serverCreatedAt: timestamp (required, immutable, == request.time on create)
+    //   - orderType: string (required, immutable, 'dine_in' | 'takeaway' | 'delivery')
+    //   - tableNumber: string (required, immutable, 0..60 chars)
+    //   - customerName: string (required, immutable, 0..100 chars)
+    //   - cashierName: string (required, immutable, 0..100 chars)
+    //   - paymentMethod: string (required, immutable, 'cash' | 'qris' | 'card' | 'split', == payment.method)
+    //   - payment: map<PaymentBreakdown> (required, immutable)
+    //   - subtotal: number (required, immutable, >= 0)
+    //   - discountAmount: number (required, immutable, 0..subtotal)
+    //   - discountLabel: string (optional, immutable, 0..100 chars)
+    //   - serviceChargeRate: number (required, immutable, 0..100)
+    //   - serviceChargeAmount: number (required, immutable, >= 0)
+    //   - taxRate: number (required, immutable, 0..100)
+    //   - taxAmount: number (required, immutable, >= 0)
+    //   - total: number (required, immutable, >= 0)
+    //   - totalCost: number (required, immutable, >= 0)
+    //   - grossProfit: number (required, immutable)
+    //   - items: list<CartItem> (required, immutable, 1..200 items; items[0] and tail validated)
+    //   - status: string (required, 'paid' | 'void'; transitions only paid -> void)
+    //   - voidReason: string (absent when paid; required on paid -> void, 1..500 chars)
+    //   - voidedAt: string (absent when paid; required on paid -> void, ISO 8601 max 40 chars)
     //
     // ===============================================================
 
@@ -217,6 +225,26 @@ service cloud.firestore {
       return e is string &&
         e.size() <= 254 &&
         e.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
+    }
+
+    function isValidStoreName(val) {
+      let s = val;
+      return s is string &&
+        s.size() >= 2 &&
+        s.size() <= 80 &&
+        s.matches("^[^<>\\\\\\{\\}]+$") &&
+        s.matches(".*\\S.*");
+    }
+
+    function isValidStoreEmail(email) {
+      let e = email;
+      return request.auth != null &&
+        isValidEmail(e) &&
+        (
+          !('email' in request.auth.token) ||
+          !(request.auth.token.email is string) ||
+          e.lower() == request.auth.token.email.lower()
+        );
     }
 
     function isValidDateString(dateStr) {
@@ -335,19 +363,6 @@ service cloud.firestore {
         );
     }
 
-    function isValidCashMovement(mov) {
-      let mv = mov;
-      return mv is map &&
-        mv.keys().hasAll(['id', 'type', 'amount', 'reason', 'createdAt', 'cashierName']) &&
-        mv.keys().hasOnly(['id', 'type', 'amount', 'reason', 'createdAt', 'cashierName']) &&
-        mv.id is string && mv.id.size() <= 64 &&
-        mv.type in ['in', 'out'] &&
-        mv.amount is number && mv.amount >= 1 &&
-        mv.reason is string && mv.reason.size() >= 1 && mv.reason.size() <= 200 &&
-        isValidDateString(mv.createdAt) &&
-        mv.cashierName is string && mv.cashierName.size() <= 100;
-    }
-
     // ===============================================================
     // Domain Validators (Collections)
     // ===============================================================
@@ -355,17 +370,19 @@ service cloud.firestore {
     function isValidStore(data, userId) {
       let d = data;
       return hasRequiredFields([
-          'ownerUid', 'email', 'phoneNumber', 'displayName', 'createdAt', 'updatedAt'
+          'ownerUid', 'namaToko', 'email', 'createdAt', 'updatedAt'
         ]) &&
         hasOnlyAllowedFields([
-          'ownerUid', 'email', 'phoneNumber', 'displayName',
-          'ownerName', 'namaPemilik', 'createdAt', 'updatedAt'
+          'ownerUid', 'namaToko', 'email', 'createdAt', 'updatedAt',
+          'displayName', 'phoneNumber', 'ownerName', 'namaPemilik'
         ]) &&
+        d.ownerUid is string &&
         d.ownerUid == userId &&
-        d.email is string &&
-        (d.email == '' || isValidEmail(d.email)) &&
-        isValidString(d.phoneNumber, 0, 32) &&
-        isValidString(d.displayName, 0, 120) &&
+        d.ownerUid == request.auth.uid &&
+        isValidStoreName(d.namaToko) &&
+        isValidStoreEmail(d.email) &&
+        isValidOptionalString('displayName', 0, 120) &&
+        isValidOptionalString('phoneNumber', 0, 32) &&
         isValidOptionalString('ownerName', 0, 120) &&
         isValidOptionalString('namaPemilik', 0, 120) &&
         d.createdAt is timestamp &&
@@ -373,54 +390,22 @@ service cloud.firestore {
         d.updatedAt == request.time;
     }
 
-    function isValidStoreProfileUpdate() {
-      let req = request.resource.data;
-      let res = resource.data;
-      let affected = req.diff(res).affectedKeys();
-      return affected.hasOnly(['email', 'phoneNumber', 'displayName', 'ownerName', 'updatedAt']) &&
-        'updatedAt' in req &&
-        req.updatedAt is timestamp &&
-        req.updatedAt == request.time &&
-        (!affected.hasAny(['email']) || ('email' in req && req.email is string && (req.email == '' || isValidEmail(req.email)))) &&
-        (!affected.hasAny(['phoneNumber']) || ('phoneNumber' in req && isValidString(req.phoneNumber, 0, 32))) &&
-        (!affected.hasAny(['displayName']) || ('displayName' in req && isValidString(req.displayName, 0, 120))) &&
-        (!affected.hasAny(['ownerName']) || ('ownerName' in req && isValidString(req.ownerName, 0, 120)));
-    }
-
-    function isValidStoreSettings(data) {
+    function isValidAccountRegistration(data, userId) {
       let d = data;
       return hasRequiredFields([
-          'storeName', 'tagline', 'address', 'phone', 'receiptFooter', 'cashierName',
-          'taxEnabled', 'taxRate', 'serviceChargeEnabled', 'serviceChargeRate',
-          'tables', 'updatedAt'
+          'ownerUid', 'namaToko', 'email', 'passwordPolicyVerified', 'createdAt', 'updatedAt'
         ]) &&
         hasOnlyAllowedFields([
-          'storeName', 'tagline', 'address', 'phone', 'receiptFooter', 'cashierName',
-          'taxEnabled', 'taxRate', 'serviceChargeEnabled', 'serviceChargeRate',
-          'tables', 'qrisPayload', 'qrisImageFallback', 'updatedAt'
+          'ownerUid', 'namaToko', 'email', 'passwordPolicyVerified', 'createdAt', 'updatedAt'
         ]) &&
-        isValidString(d.storeName, 0, 120) &&
-        isValidString(d.tagline, 0, 200) &&
-        isValidString(d.address, 0, 300) &&
-        isValidString(d.phone, 0, 40) &&
-        isValidString(d.receiptFooter, 0, 500) &&
-        isValidString(d.cashierName, 0, 100) &&
-        d.taxEnabled is bool &&
-        isValidNumber(d.taxRate, 0, 100) &&
-        d.serviceChargeEnabled is bool &&
-        isValidNumber(d.serviceChargeRate, 0, 100) &&
-        d.tables is list &&
-        d.tables.size() >= 1 &&
-        d.tables.size() <= 100 &&
-        isValidString(d.tables[0], 1, 50) &&
-        (d.tables.size() < 2 || isValidString(d.tables[d.tables.size() - 1], 1, 50)) &&
-        isValidOptionalString('qrisPayload', 0, 2000) &&
-        (
-          !('qrisImageFallback' in d) ||
-          d.qrisImageFallback == '' ||
-          isValidUrl(d.qrisImageFallback) ||
-          isValidRasterDataUrl(d.qrisImageFallback, 850000)
-        ) &&
+        d.ownerUid is string &&
+        d.ownerUid == userId &&
+        d.ownerUid == request.auth.uid &&
+        isValidStoreName(d.namaToko) &&
+        isValidStoreEmail(d.email) &&
+        d.passwordPolicyVerified is bool &&
+        d.passwordPolicyVerified == true &&
+        d.createdAt is timestamp &&
         d.updatedAt is timestamp &&
         d.updatedAt == request.time;
     }
@@ -607,71 +592,69 @@ service cloud.firestore {
         );
     }
 
-    function isValidShift(data, shiftId) {
+    function isValidSalesReport(data, reportId) {
       let d = data;
       return hasRequiredFields([
-          'id', 'openedAt', 'serverOpenedAt', 'cashierName',
-          'openingCash', 'movements', 'status'
+          'id', 'invoiceNumber', 'createdAt', 'serverCreatedAt', 'orderType',
+          'tableNumber', 'customerName', 'cashierName', 'paymentMethod', 'payment',
+          'subtotal', 'discountAmount', 'serviceChargeRate', 'serviceChargeAmount',
+          'taxRate', 'taxAmount', 'total', 'totalCost', 'grossProfit', 'items', 'status'
         ]) &&
         hasOnlyAllowedFields([
-          'id', 'openedAt', 'serverOpenedAt', 'closedAt', 'cashierName',
-          'openingCash', 'closingCashActual', 'movements', 'status'
+          'id', 'invoiceNumber', 'createdAt', 'serverCreatedAt', 'orderType',
+          'tableNumber', 'customerName', 'cashierName', 'paymentMethod', 'payment',
+          'subtotal', 'discountAmount', 'discountLabel', 'serviceChargeRate',
+          'serviceChargeAmount', 'taxRate', 'taxAmount', 'total', 'totalCost',
+          'grossProfit', 'items', 'status', 'voidReason', 'voidedAt'
         ]) &&
-        d.id == shiftId &&
-        d.id is string && d.id.size() <= 64 &&
-        isValidDateString(d.openedAt) &&
-        d.serverOpenedAt is timestamp &&
-        d.cashierName is string && d.cashierName.size() <= 100 &&
-        d.openingCash is number && d.openingCash >= 0 &&
-        isValidList(d.movements, 500) &&
+        isValidString(d.id, 1, 64) &&
+        d.id == reportId &&
+        isValidString(d.invoiceNumber, 1, 40) &&
+        isValidDateString(d.createdAt) &&
+        d.serverCreatedAt is timestamp &&
+        d.orderType is string &&
+        d.orderType in ['dine_in', 'takeaway', 'delivery'] &&
+        isValidString(d.tableNumber, 0, 60) &&
+        isValidString(d.customerName, 0, 100) &&
+        isValidString(d.cashierName, 0, 100) &&
+        d.paymentMethod is string &&
+        d.paymentMethod in ['cash', 'qris', 'card', 'split'] &&
+        d.total is number && d.total >= 0 &&
+        isValidPaymentBreakdown(d.payment, d.total) &&
+        d.paymentMethod == d.payment.method &&
+        d.subtotal is number && d.subtotal >= 0 &&
+        d.discountAmount is number && d.discountAmount >= 0 && d.discountAmount <= d.subtotal &&
+        (!('discountLabel' in d) || isValidString(d.discountLabel, 0, 100)) &&
+        d.serviceChargeRate is number && d.serviceChargeRate >= 0 && d.serviceChargeRate <= 100 &&
+        d.serviceChargeAmount is number && d.serviceChargeAmount >= 0 &&
+        d.taxRate is number && d.taxRate >= 0 && d.taxRate <= 100 &&
+        d.taxAmount is number && d.taxAmount >= 0 &&
+        d.totalCost is number && d.totalCost >= 0 &&
+        d.grossProfit is number &&
+        d.items is list && d.items.size() >= 1 && d.items.size() <= 200 &&
+        isValidCartItem(d.items[0]) &&
+        (d.items.size() < 2 || isValidCartItem(d.items[d.items.size() - 1])) &&
+        d.status is string &&
+        d.status in ['paid', 'void'] &&
         (
-          d.movements.size() == 0 ||
-          (
-            isValidCashMovement(d.movements[0]) &&
-            (d.movements.size() < 2 || isValidCashMovement(d.movements[d.movements.size() - 1]))
-          )
+          d.status != 'paid' ||
+          (!('voidReason' in d) && !('voidedAt' in d))
         ) &&
-        d.status in ['open', 'closed'] &&
-        (!('closedAt' in d) || isValidDateString(d.closedAt)) &&
-        (!('closingCashActual' in d) || (d.closingCashActual is number && d.closingCashActual >= 0));
+        (!('voidReason' in d) || isValidString(d.voidReason, 0, 500)) &&
+        (!('voidedAt' in d) || isValidDateString(d.voidedAt));
     }
 
-    function isValidShiftUpdate() {
+    function isValidSalesReportUpdate() {
       let req = request.resource.data;
       let res = resource.data;
       let affected = req.diff(res).affectedKeys();
-      return 'status' in res && res.status == 'open' &&
-        'status' in req &&
-        (
-          (
-            req.status == 'open' &&
-            !('closedAt' in req) &&
-            !('closingCashActual' in req) &&
-            affected.hasOnly(['cashierName', 'movements']) &&
-            'cashierName' in req &&
-            isValidString(req.cashierName, 0, 100) &&
-            'movements' in req &&
-            isValidList(req.movements, 500) &&
-            (
-              !affected.hasAny(['movements']) ||
-              (
-                (
-                  ('movements' in res && req.movements.size() == res.movements.size() + 1) ||
-                  (!('movements' in res) && req.movements.size() == 1)
-                ) &&
-                isValidCashMovement(req.movements[0])
-              )
-            )
-          ) ||
-          (
-            req.status == 'closed' &&
-            affected.hasOnly(['closedAt', 'closingCashActual', 'status']) &&
-            'closedAt' in req &&
-            isValidDateString(req.closedAt) &&
-            'closingCashActual' in req &&
-            req.closingCashActual is number && req.closingCashActual >= 0
-          )
-        );
+      return 'status' in res && res.status == 'paid' &&
+        'status' in req && req.status == 'void' &&
+        affected.hasOnly(['status', 'voidReason', 'voidedAt']) &&
+        'voidReason' in req &&
+        isValidString(req.voidReason, 1, 500) &&
+        'voidedAt' in req &&
+        isValidDateString(req.voidedAt);
     }
 
     // ===============================================================
@@ -682,26 +665,30 @@ service cloud.firestore {
       allow read: if isOwner(userId);
       allow create: if isOwner(userId) &&
         ownerUidUnchanged(userId) &&
+        hasOnlyAllowedFields([
+          'ownerUid', 'namaToko', 'email', 'createdAt', 'updatedAt'
+        ]) &&
         isValidStore(request.resource.data, userId) &&
         request.resource.data.createdAt == request.time;
       allow update: if isOwner(userId) &&
-        (
-          isValidStoreProfileUpdate() ||
-          (
-            ownerUidNotModified() &&
-            isValidStore(request.resource.data, userId) &&
-            areImmutableFieldsUnchanged(['ownerUid', 'createdAt'])
-          )
-        );
+        ownerUidNotModified() &&
+        isValidStore(request.resource.data, userId) &&
+        areImmutableFieldsUnchanged(['ownerUid', 'createdAt']);
       allow delete: if false;
 
-      // Page: Laporan & Pengaturan (Singleton Settings)
-      match /laporan_settings/config {
+      // Account Registration Profile (Canonical singleton document 'profil')
+      match /daftar_akun/{docId} {
         allow read: if isOwner(userId);
         allow create: if isOwner(userId) &&
-          isValidStoreSettings(request.resource.data);
+          docId == 'profil' &&
+          ownerUidUnchanged(userId) &&
+          isValidAccountRegistration(request.resource.data, userId) &&
+          request.resource.data.createdAt == request.time;
         allow update: if isOwner(userId) &&
-          isValidStoreSettings(request.resource.data);
+          docId == 'profil' &&
+          ownerUidNotModified() &&
+          isValidAccountRegistration(request.resource.data, userId) &&
+          areImmutableFieldsUnchanged(['ownerUid', 'createdAt']);
         allow delete: if false;
       }
 
@@ -796,18 +783,15 @@ service cloud.firestore {
         allow delete: if isOwner(userId);
       }
 
-      // Page: Laporan & Shift — Cash Drawer Shifts
-      match /laporan_shifts/{shiftId} {
+      // Page: Laporan Penjualan — Unified Sales Reports
+      match /laporan_jualan/{reportId} {
         allow read: if isOwner(userId);
         allow create: if isOwner(userId) &&
-          isValidShift(request.resource.data, shiftId) &&
-          request.resource.data.status == 'open' &&
-          request.resource.data.movements.size() == 0 &&
-          !('closedAt' in request.resource.data) &&
-          !('closingCashActual' in request.resource.data) &&
-          request.resource.data.serverOpenedAt == request.time;
+          isValidSalesReport(request.resource.data, reportId) &&
+          request.resource.data.serverCreatedAt == request.time;
         allow update: if isOwner(userId) &&
-          isValidShiftUpdate();
+          isValidSalesReport(request.resource.data, reportId) &&
+          isValidSalesReportUpdate();
         allow delete: if isOwner(userId);
       }
     }
