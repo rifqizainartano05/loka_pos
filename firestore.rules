@@ -140,6 +140,26 @@ service cloud.firestore {
     //   - topItems: list<FinancialReportTopItem> (required, 0..50 items; [0] and tail validated as {name, qty, revenue})
     //   - invoices: list<FinancialReportInvoice> (required, 1..500 items; [0] and tail validated as {invoiceNumber, createdAt, paymentMethod, total, status})
     //
+    // Subcollection: stores/{userId}/pengaturan_toko
+    // Document ID: {settingId}
+    // Fields:
+    //   - id: string (required, immutable when present, == settingId, 1..64 chars)
+    //   - storeName: string (required, 0..100 chars)
+    //   - tagline: string (required, 0..120 chars)
+    //   - address: string (required, 0..240 chars)
+    //   - phone: string (required, 0..40 chars)
+    //   - receiptFooter: string (required, 0..300 chars)
+    //   - cashierName: string (required, 0..80 chars)
+    //   - taxEnabled: bool (required)
+    //   - taxRate: number (required, 0..100)
+    //   - serviceChargeEnabled: bool (required)
+    //   - serviceChargeRate: number (required, 0..100)
+    //   - tables: list<string> (required, 1..100 items; tables[0] and tail 1..40 chars)
+    //   - qrisPayload: string (optional, 0..2000 chars)
+    //   - qrisImageFallback: string (optional, 0..500000 chars)
+    //   - createdAt: timestamp (required on create == request.time, immutable on update if already present; optional/backfillable as request.time on update for legacy/manual docs)
+    //   - updatedAt: timestamp (required, == request.time on create and update)
+    //
     // ===============================================================
 
     // ===============================================================
@@ -674,6 +694,43 @@ service cloud.firestore {
         (d.invoices.size() < 2 || isValidFinancialReportInvoice(d.invoices[d.invoices.size() - 1]));
     }
 
+    function isValidStoreSettings(data, settingId) {
+      let d = data;
+      return hasRequiredFields([
+          'id', 'storeName', 'tagline', 'address', 'phone', 'receiptFooter',
+          'cashierName', 'taxEnabled', 'taxRate', 'serviceChargeEnabled',
+          'serviceChargeRate', 'tables', 'updatedAt'
+        ]) &&
+        hasOnlyAllowedFields([
+          'id', 'storeName', 'tagline', 'address', 'phone', 'receiptFooter',
+          'cashierName', 'taxEnabled', 'taxRate', 'serviceChargeEnabled',
+          'serviceChargeRate', 'tables', 'updatedAt', 'createdAt',
+          'qrisPayload', 'qrisImageFallback'
+        ]) &&
+        isValidString(d.id, 1, 64) &&
+        d.id == settingId &&
+        isValidString(d.storeName, 0, 100) &&
+        isValidString(d.tagline, 0, 120) &&
+        isValidString(d.address, 0, 240) &&
+        isValidString(d.phone, 0, 40) &&
+        isValidString(d.receiptFooter, 0, 300) &&
+        isValidString(d.cashierName, 0, 80) &&
+        d.taxEnabled is bool &&
+        isValidNumber(d.taxRate, 0, 100) &&
+        d.serviceChargeEnabled is bool &&
+        isValidNumber(d.serviceChargeRate, 0, 100) &&
+        d.tables is list &&
+        d.tables.size() >= 1 &&
+        d.tables.size() <= 100 &&
+        isValidString(d.tables[0], 1, 40) &&
+        (d.tables.size() < 2 || isValidString(d.tables[d.tables.size() - 1], 1, 40)) &&
+        (!('qrisPayload' in d) || isValidString(d.qrisPayload, 0, 2000)) &&
+        (!('qrisImageFallback' in d) || isValidString(d.qrisImageFallback, 0, 500000)) &&
+        (!('createdAt' in d) || d.createdAt is timestamp) &&
+        d.updatedAt is timestamp &&
+        d.updatedAt == request.time;
+    }
+
     // ===============================================================
     // Collection Rules: Strictly Owner-Isolated (/stores/{userId})
     // ===============================================================
@@ -808,6 +865,33 @@ service cloud.firestore {
           isValidFinancialReport(request.resource.data, reportId) &&
           request.resource.data.serverCreatedAt == request.time;
         allow update: if false;
+        allow delete: if isOwner(userId);
+      }
+
+      // Page: Pengaturan — Store Settings, Tax, Service Charge, Tables & QRIS
+      match /pengaturan_toko/{settingId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+          isValidStoreSettings(request.resource.data, settingId) &&
+          'createdAt' in request.resource.data &&
+          request.resource.data.createdAt == request.time;
+        allow update: if isOwner(userId) &&
+          isValidStoreSettings(request.resource.data, settingId) &&
+          (!('id' in resource.data) || areImmutableFieldsUnchanged(['id'])) &&
+          (
+            (
+              'createdAt' in resource.data &&
+              areImmutableFieldsUnchanged(['createdAt']) &&
+              request.resource.data.createdAt is timestamp
+            ) ||
+            (
+              !('createdAt' in resource.data) &&
+              (
+                !('createdAt' in request.resource.data) ||
+                request.resource.data.createdAt == request.time
+              )
+            )
+          );
         allow delete: if isOwner(userId);
       }
     }

@@ -210,4 +210,4 @@ export interface PosDatabase {
   pastShifts: ShiftSession[]
 }
 
-export type ActiveTab = 'pos' | 'orders' | 'catalog' | 'reports'
+export type ActiveTab = 'pos' | 'orders' | 'catalog' | 'reports' | 'settings'

@@ -7,6 +7,7 @@ import {
   Mail,
   PauseCircle,
   ReceiptText,
+  Settings,
   User,
   Wallet,
   WifiOff,
@@ -32,6 +33,7 @@ const NAV_ITEMS: { id: ActiveTab; label: string; icon: typeof ReceiptText }[] = 
   { id: 'orders', label: 'Pesanan', icon: ClipboardList },
   { id: 'catalog', label: 'Menu & Stok', icon: BookOpen },
   { id: 'reports', label: 'Laporan', icon: BarChart3 },
+  { id: 'settings', label: 'Pengaturan', icon: Settings },
 ]
 
 export function TopBar({
@@ -133,7 +135,7 @@ export function TopBar({
                 key={item.id}
                 type="button"
                 onClick={() => onSelectTab(item.id)}
-                className={`relative flex items-center gap-1.5 px-2.5 lg:px-4 py-1.5 rounded-[8px] text-[12.5px] lg:text-[13px] font-semibold transition-all cursor-pointer whitespace-nowrap ${
+                className={`relative flex items-center gap-1.5 px-2 lg:px-3.5 py-1.5 rounded-[8px] text-[12px] lg:text-[13px] font-semibold transition-all cursor-pointer whitespace-nowrap ${
                   isActive
                     ? 'bg-white text-[#111111] shadow-[0_1px_3px_rgba(0,0,0,0.08)]'
                     : 'text-[#64645F] hover:text-[#111111]'
@@ -258,7 +260,7 @@ export function TopBar({
       {/* Mobile Navigation Bar (< md) */}
       <nav
         aria-label="Navigasi utama"
-        className="md:hidden border-t border-[#F0F0EC] px-2 py-1.5 bg-[#FAFAF8] grid grid-cols-4 gap-1"
+        className="md:hidden border-t border-[#F0F0EC] px-1.5 py-1.5 bg-[#FAFAF8] grid grid-cols-5 gap-1"
       >
         {NAV_ITEMS.map((item) => {
           const Icon = item.icon
@@ -268,17 +270,19 @@ export function TopBar({
               key={item.id}
               type="button"
               onClick={() => onSelectTab(item.id)}
-              className={`relative flex items-center justify-center gap-1 py-1.5 px-1.5 rounded-[8px] text-[11.5px] font-semibold transition-all cursor-pointer min-w-0 ${
+              className={`relative flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1 py-1.5 px-0.5 sm:px-1.5 rounded-[8px] text-[10px] sm:text-[11.5px] font-semibold transition-all cursor-pointer min-w-0 ${
                 isActive
                   ? 'bg-white text-[#111111] shadow-[0_1px_2px_rgba(0,0,0,0.08)]'
                   : 'text-[#64645F] hover:text-[#111111]'
               }`}
             >
               <Icon className="w-3.5 h-3.5 stroke-[1.9] shrink-0" />
-              <span className="truncate">{item.id === 'catalog' ? 'Menu' : item.label}</span>
+              <span className="truncate max-w-full">
+                {item.id === 'catalog' ? 'Menu' : item.label}
+              </span>
               {item.id === 'orders' && activeOrdersCount > 0 && (
                 <span
-                  className={`px-1 rounded-full text-[9.5px] tabular-nums font-bold shrink-0 ${
+                  className={`sm:static absolute top-0.5 right-1 px-1 rounded-full text-[9px] sm:text-[9.5px] tabular-nums font-bold shrink-0 ${
                     isActive
                       ? 'bg-[#D94625] text-white'
                       : 'bg-[#D94625]/15 text-[#D94625]'

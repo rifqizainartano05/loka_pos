@@ -9,6 +9,7 @@ import { OrdersView } from './components/OrdersView'
 import { PosTerminal } from './components/PosTerminal'
 import { ReceiptModal } from './components/ReceiptModal'
 import { ReportsSettingsView } from './components/ReportsSettingsView'
+import { SettingsView } from './components/SettingsView'
 import { ShiftDrawerModal } from './components/ShiftDrawerModal'
 import { TopBar } from './components/TopBar'
 import { usePosStore } from './hooks/usePosStore'
@@ -86,8 +87,6 @@ export function App() {
     addCashMovement,
     closeShiftAndReset,
     deleteFinancialReport,
-    clearTransactionsOnly,
-    importDatabase,
   } = usePosStore(user)
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('pos')
@@ -517,18 +516,19 @@ export function App() {
             {activeTab === 'reports' && (
               <ReportsSettingsView
                 db={db}
-                onUpdateSettings={updateSettings}
                 onDeleteFinancialReport={async (reportId) => {
                   await deleteFinancialReport(reportId)
                   notify('Arsip laporan keuangan dihapus dari Firestore.')
                 }}
-                onClearTransactions={async () => {
-                  await clearTransactionsOnly()
-                  notify('Riwayat transaksi berhasil dikosongkan.')
-                }}
-                onImportDatabase={async (nextDb) => {
-                  await importDatabase(nextDb)
-                  notify('Backup JSON berhasil diunggah ke Firestore.')
+              />
+            )}
+
+            {activeTab === 'settings' && (
+              <SettingsView
+                settings={db.settings}
+                onUpdateSettings={async (partial) => {
+                  await updateSettings(partial)
+                  notify('Pengaturan toko tersimpan ke Firestore.')
                 }}
               />
             )}

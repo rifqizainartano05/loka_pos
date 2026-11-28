@@ -3,6 +3,7 @@ import type { User } from 'firebase/auth'
 import {
   collection,
   deleteDoc,
+  deleteField,
   doc,
   getDoc,
   getDocs,
@@ -450,6 +451,60 @@ function normalizeFinancialReport(docId: string, raw: Record<string, unknown>): 
   }
 }
 
+function normalizeStoreSettings(
+  raw: Record<string, unknown>,
+  base: StoreSettings = DEFAULT_STORE_SETTINGS
+): StoreSettings {
+  const rawTables = Array.isArray(raw.tables)
+    ? raw.tables
+        .filter((t): t is string => typeof t === 'string' && t.trim().length > 0)
+        .map((t) => t.trim().slice(0, 40))
+        .slice(0, 100)
+    : []
+  const qrisPayload =
+    typeof raw.qrisPayload === 'string' && raw.qrisPayload.trim()
+      ? raw.qrisPayload.trim().slice(0, 2000)
+      : undefined
+  const qrisImageFallback =
+    typeof raw.qrisImageFallback === 'string' && raw.qrisImageFallback.trim()
+      ? raw.qrisImageFallback.trim().slice(0, 500000)
+      : undefined
+
+  return {
+    storeName:
+      typeof raw.storeName === 'string' ? raw.storeName.trim().slice(0, 100) : base.storeName,
+    tagline:
+      typeof raw.tagline === 'string' ? raw.tagline.trim().slice(0, 120) : base.tagline,
+    address:
+      typeof raw.address === 'string' ? raw.address.trim().slice(0, 240) : base.address,
+    phone: typeof raw.phone === 'string' ? raw.phone.trim().slice(0, 40) : base.phone,
+    receiptFooter:
+      typeof raw.receiptFooter === 'string'
+        ? raw.receiptFooter.trim().slice(0, 300)
+        : base.receiptFooter,
+    cashierName:
+      typeof raw.cashierName === 'string'
+        ? raw.cashierName.trim().slice(0, 80)
+        : base.cashierName,
+    taxEnabled: typeof raw.taxEnabled === 'boolean' ? raw.taxEnabled : base.taxEnabled,
+    taxRate:
+      raw.taxRate !== undefined
+        ? Math.min(100, Math.max(0, Number(raw.taxRate) || 0))
+        : base.taxRate,
+    serviceChargeEnabled:
+      typeof raw.serviceChargeEnabled === 'boolean'
+        ? raw.serviceChargeEnabled
+        : base.serviceChargeEnabled,
+    serviceChargeRate:
+      raw.serviceChargeRate !== undefined
+        ? Math.min(100, Math.max(0, Number(raw.serviceChargeRate) || 0))
+        : base.serviceChargeRate,
+    tables: rawTables.length > 0 ? rawTables : [...base.tables],
+    ...(qrisPayload ? { qrisPayload } : {}),
+    ...(qrisImageFallback ? { qrisImageFallback } : {}),
+  }
+}
+
 export interface StoreProfile {
   ownerUid?: string
   namaToko?: string
@@ -482,6 +537,7 @@ export function usePosStore(user: User | null) {
 
   const categoryCreatedAtRef = useRef<Map<string, boolean>>(new Map())
   const productCreatedAtRef = useRef<Map<string, boolean>>(new Map())
+  const settingsCreatedAtRef = useRef<boolean>(false)
 
   useEffect(() => {
     if (!user) {
@@ -498,6 +554,7 @@ export function usePosStore(user: User | null) {
       setHeldOrders([])
       categoryCreatedAtRef.current.clear()
       productCreatedAtRef.current.clear()
+      settingsCreatedAtRef.current = false
       return
     }
 
@@ -727,6 +784,31 @@ export function usePosStore(user: User | null) {
       }
     )
 
+    // Halaman Pengaturan subcollection terpisah: stores/{uid}/pengaturan_toko
+    const unsubSettings = onSnapshot(
+      doc(firestoreDb, 'stores', uid, 'pengaturan_toko', 'default'),
+      (snap) => {
+        if (snap.exists()) {
+          const data = snap.data() as Record<string, unknown>
+          settingsCreatedAtRef.current = Boolean(data.createdAt)
+          const normalized = normalizeStoreSettings(data)
+          setSettings(normalized)
+          saveLocalSettings(uid, normalized)
+          setActiveShift((prev) => {
+            if (prev.cashierName === normalized.cashierName) return prev
+            const nextShift = { ...prev, cashierName: normalized.cashierName }
+            saveLocalShift(uid, nextShift)
+            return nextShift
+          })
+        } else {
+          settingsCreatedAtRef.current = false
+        }
+      },
+      (err) => {
+        reportListenError('pengaturan_toko', err)
+      }
+    )
+
     return () => {
       cancelled = true
       unsubStore()
@@ -736,6 +818,7 @@ export function usePosStore(user: User | null) {
       unsubHeld()
       unsubOrders()
       unsubFinancialReports()
+      unsubSettings()
     }
   }, [user])
 
@@ -1093,17 +1176,63 @@ export function usePosStore(user: User | null) {
     [user]
   )
 
-  // Settings stay purely in localStorage (no laporan_settings in Firebase)
+  // Persist Store, Tax, Table & QRIS Settings into separate subcollection stores/{uid}/pengaturan_toko
   const updateSettings = useCallback(
     async (partial: Partial<StoreSettings>) => {
       if (!user) return
-      const nextSettings: StoreSettings = { ...settings, ...partial }
-      setSettings(nextSettings)
-      saveLocalSettings(user.uid, nextSettings)
+      const uid = user.uid
+      const merged: StoreSettings = { ...settings, ...partial }
+      const normalized = normalizeStoreSettings(merged as unknown as Record<string, unknown>, DEFAULT_STORE_SETTINGS)
+
+      const settingsRef = doc(firestoreDb, 'stores', uid, 'pengaturan_toko', 'default')
+      let hasCreatedAt = settingsCreatedAtRef.current
+      if (!hasCreatedAt) {
+        try {
+          const snap = await getDoc(settingsRef)
+          hasCreatedAt = Boolean(snap.exists() && snap.data()?.createdAt)
+        } catch {
+          // Proceed as new doc if read check unavailable
+        }
+      }
+
+      const payload: Record<string, unknown> = {
+        id: 'default',
+        storeName: normalized.storeName,
+        tagline: normalized.tagline,
+        address: normalized.address,
+        phone: normalized.phone,
+        receiptFooter: normalized.receiptFooter,
+        cashierName: normalized.cashierName,
+        taxEnabled: normalized.taxEnabled,
+        taxRate: normalized.taxRate,
+        serviceChargeEnabled: normalized.serviceChargeEnabled,
+        serviceChargeRate: normalized.serviceChargeRate,
+        tables: normalized.tables,
+        updatedAt: serverTimestamp(),
+      }
+      if (!hasCreatedAt) {
+        payload.createdAt = serverTimestamp()
+      }
+      if (normalized.qrisPayload) {
+        payload.qrisPayload = normalized.qrisPayload
+      } else if (settings.qrisPayload) {
+        payload.qrisPayload = deleteField()
+      }
+      if (normalized.qrisImageFallback) {
+        payload.qrisImageFallback = normalized.qrisImageFallback
+      } else if (settings.qrisImageFallback) {
+        payload.qrisImageFallback = deleteField()
+      }
+
+      await setDoc(settingsRef, payload, { merge: true })
+      settingsCreatedAtRef.current = true
+      setSettings(normalized)
+      saveLocalSettings(uid, normalized)
+
       if (partial.cashierName !== undefined) {
         setActiveShift((prev) => {
-          const nextShift = { ...prev, cashierName: partial.cashierName ?? '' }
-          saveLocalShift(user.uid, nextShift)
+          const nextShift = { ...prev, cashierName: normalized.cashierName }
+          saveLocalShift(uid, nextShift)
           return nextShift
         })
       }
@@ -1133,27 +1262,6 @@ export function usePosStore(user: User | null) {
       })
     },
     [user, settings.cashierName]
-  )
-
-  const deleteUserTransactions = useCallback(
-    async (uid: string) => {
-      const [ordersSnap, holdsSnap, reportsSnap] = await Promise.all([
-        getDocs(collection(firestoreDb, 'stores', uid, 'pesanan_orders')),
-        getDocs(collection(firestoreDb, 'stores', uid, 'kasir_holds')),
-        getDocs(collection(firestoreDb, 'stores', uid, 'laporan_jualan')),
-      ])
-
-      const refs = [...ordersSnap.docs, ...holdsSnap.docs, ...reportsSnap.docs].map((d) => d.ref)
-      for (let i = 0; i < refs.length; i += 450) {
-        const batch = writeBatch(firestoreDb)
-        refs.slice(i, i + 450).forEach((ref) => batch.delete(ref))
-        await batch.commit()
-      }
-
-      const fresh = resetLocalShift(uid, settings.cashierName)
-      setActiveShift(fresh)
-    },
-    [settings.cashierName]
   )
 
   const closeShiftAndReset = useCallback(
@@ -1317,111 +1425,6 @@ export function usePosStore(user: User | null) {
     [user]
   )
 
-  const clearTransactionsOnly = useCallback(async () => {
-    if (!user) return
-    await deleteUserTransactions(user.uid)
-  }, [user, deleteUserTransactions])
-
-  const importDatabase = useCallback(
-    async (nextDb: PosDatabase) => {
-      if (!user) return
-      const uid = user.uid
-
-      if (nextDb.settings) {
-        const nextSettings = { ...DEFAULT_STORE_SETTINGS, ...nextDb.settings }
-        setSettings(nextSettings)
-        saveLocalSettings(uid, nextSettings)
-      }
-
-      const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = []
-      const existingTxIds = new Set(transactions.map((t) => t.id))
-
-      for (const cat of nextDb.categories ?? []) {
-        const hasCreatedAt = categoryCreatedAtRef.current.get(cat.id) ?? false
-        ops.push((batch) =>
-          batch.set(
-            doc(firestoreDb, 'stores', uid, 'menu_categories', cat.id),
-            stripUndefined({
-              id: cat.id,
-              name: String(cat.name ?? '').trim() || cat.id,
-              accent: HEX_COLOR_RE.test(cat.accent) ? cat.accent : '#52524E',
-              sortOrder: Number(cat.sortOrder) || 1,
-              createdAt: hasCreatedAt ? undefined : serverTimestamp(),
-            }),
-            { merge: true }
-          )
-        )
-      }
-
-      for (const mg of nextDb.modifierGroups ?? []) {
-        if (!mg.id || !mg.name || !Array.isArray(mg.options) || mg.options.length === 0) continue
-        ops.push((batch) =>
-          batch.set(doc(firestoreDb, 'stores', uid, 'menu_modifiers', mg.id), {
-            id: mg.id,
-            name: mg.name,
-            required: Boolean(mg.required),
-            multiSelect: Boolean(mg.multiSelect),
-            options: mg.options.slice(0, 30),
-          })
-        )
-      }
-
-      for (const prod of nextDb.products ?? []) {
-        const hasCreatedAt = productCreatedAtRef.current.get(prod.id) ?? false
-        ops.push((batch) =>
-          batch.set(
-            doc(firestoreDb, 'stores', uid, 'menu_products', prod.id),
-            buildProductPayload(prod, hasCreatedAt),
-            { merge: true }
-          )
-        )
-      }
-
-      for (const tx of (nextDb.transactions ?? []).slice(0, 200)) {
-        if (!Array.isArray(tx.items) || tx.items.length === 0) continue
-        if (!existingTxIds.has(tx.id)) {
-          ops.push((batch) =>
-            batch.set(
-              doc(firestoreDb, 'stores', uid, 'pesanan_orders', tx.id),
-              stripUndefined({
-                id: tx.id,
-                invoiceNumber: tx.invoiceNumber,
-                createdAt: tx.createdAt,
-                serverCreatedAt: serverTimestamp(),
-                orderType: tx.orderType,
-                tableNumber: tx.tableNumber ?? '',
-                customerName: tx.customerName ?? '',
-                cashierName: tx.cashierName ?? '',
-                shiftId: tx.shiftId || 'local-shift',
-                items: tx.items,
-                subtotal: Number(tx.subtotal) || 0,
-                discountAmount: Number(tx.discountAmount) || 0,
-                discountLabel: tx.discountLabel,
-                serviceChargeRate: Number(tx.serviceChargeRate) || 0,
-                serviceChargeAmount: Number(tx.serviceChargeAmount) || 0,
-                taxRate: Number(tx.taxRate) || 0,
-                taxAmount: Number(tx.taxAmount) || 0,
-                total: Number(tx.total) || 0,
-                payment: tx.payment,
-                kitchenStatus: tx.kitchenStatus ?? 'completed',
-                status: tx.status ?? 'paid',
-                voidReason: tx.voidReason,
-                voidedAt: tx.voidedAt,
-              })
-            )
-          )
-        }
-      }
-
-      for (let i = 0; i < ops.length; i += 400) {
-        const batch = writeBatch(firestoreDb)
-        ops.slice(i, i + 400).forEach((applyOp) => applyOp(batch))
-        await batch.commit()
-      }
-    },
-    [user, transactions, buildProductPayload]
-  )
-
   return {
     db,
     ownerName,
@@ -1445,7 +1448,5 @@ export function usePosStore(user: User | null) {
     addCashMovement,
     closeShiftAndReset,
     deleteFinancialReport,
-    clearTransactionsOnly,
-    importDatabase,
   }
 }
