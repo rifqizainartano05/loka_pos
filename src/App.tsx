@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { onAuthStateChanged, signOut, type User } from 'firebase/auth'
-import { AlertTriangle } from 'lucide-react'
+import { AlertTriangle, LogOut, ShieldAlert } from 'lucide-react'
 import { AuthScreen } from './components/AuthScreen'
 import { CatalogView } from './components/CatalogView'
 import { CheckoutModal } from './components/CheckoutModal'
@@ -69,12 +69,26 @@ export function App() {
     ownerName,
     loading: storeLoading,
     firestoreError,
+    accessDeniedReason,
+    storesList,
+    activeStore,
+    currentRole,
+    currentPermissions,
+    staffMembers,
+    switchStore,
+    createStore,
+    renameStore,
+    deleteBranchStore,
+    upsertStaffMember,
+    deleteStaffMember,
     completeSale,
     voidTransaction,
     updateKitchenStatus,
     holdOrder,
     removeHeldOrder,
     upsertProduct,
+    bulkImportCatalog,
+    bulkImportTransactions,
     deleteProduct,
     toggleProductAvailability,
     adjustProductStock,
@@ -89,6 +103,15 @@ export function App() {
   } = usePosStore(user)
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('pos')
+
+  const firstPermittedTab: ActiveTab = useMemo(() => {
+    const order: ActiveTab[] = ['pos', 'orders', 'catalog', 'reports', 'settings']
+    return order.find((t) => currentPermissions[t]) ?? 'pos'
+  }, [currentPermissions])
+
+  const resolvedTab: ActiveTab = currentPermissions[activeTab]
+    ? activeTab
+    : firstPermittedTab
   const [cart, setCart] = useState<CartItem[]>([])
   const [orderType, setOrderType] = useState<OrderType>('dine_in')
   const [tableNumber, setTableNumber] = useState<string>(db.settings.tables[1] ?? 'Meja 01')
@@ -137,23 +160,23 @@ export function App() {
   useEffect(() => {
     if (!user) return
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'F1') {
+      if (e.key === 'F1' && currentPermissions.pos) {
         e.preventDefault()
         setActiveTab('pos')
-      } else if (e.key === 'F2') {
+      } else if (e.key === 'F2' && currentPermissions.orders) {
         e.preventDefault()
         setActiveTab('orders')
-      } else if (e.key === 'F3') {
+      } else if (e.key === 'F3' && currentPermissions.catalog) {
         e.preventDefault()
         setActiveTab('catalog')
-      } else if (e.key === 'F4') {
+      } else if (e.key === 'F4' && currentPermissions.reports) {
         e.preventDefault()
         setActiveTab('reports')
       }
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [user])
+  }, [user, currentPermissions])
 
   const activeOrdersCount = useMemo(
     () =>
@@ -335,6 +358,18 @@ export function App() {
     ]
   )
 
+  const handleSwitchStore = useCallback(
+    (storeId: string) => {
+      resetCartState()
+      setCompletedTx(null)
+      setShowCheckout(false)
+      setShowHeldModal(false)
+      setShowShiftModal(false)
+      switchStore(storeId)
+    },
+    [resetCartState, switchStore]
+  )
+
   const handleConfirmPayment = useCallback(
     async (payment: PaymentBreakdown) => {
       try {
@@ -349,8 +384,14 @@ export function App() {
         setShowCheckout(false)
         resetCartState()
         setCompletedTx(tx)
-      } catch {
-        notify('Gagal menyimpan transaksi ke Firestore. Periksa koneksi & aturan Firestore.')
+      } catch (err) {
+        console.error('[LokaPOS] completeSale failed:', err)
+        const detail =
+          err instanceof Error && err.message
+            ? err.message
+            : 'Periksa koneksi & izin akses akun.'
+        notify(`Gagal menyimpan transaksi ke Firestore: ${detail}`)
+        throw err instanceof Error ? err : new Error(detail)
       }
     },
     [cart, completeSale, customerName, discount, notify, orderType, resetCartState, tableNumber]
@@ -373,6 +414,39 @@ export function App() {
     return <AuthScreen />
   }
 
+  if (!storeLoading && !activeStore && accessDeniedReason) {
+    return (
+      <div className="h-dvh w-full bg-[#F5F5F3] flex items-center justify-center p-4">
+        <div className="w-full max-w-md rounded-[18px] border border-[#E4E4E0] bg-white p-6 space-y-4 shadow-lg text-center">
+          <div className="w-12 h-12 rounded-full bg-[#FEF2F2] text-[#DC2626] flex items-center justify-center mx-auto">
+            <ShieldAlert className="w-6 h-6" />
+          </div>
+          <div className="space-y-1.5">
+            <h2 className="text-[17px] font-bold text-[#111111]">
+              Akses Toko Tidak Tersedia
+            </h2>
+            <p className="text-[13px] text-[#52524E] leading-relaxed">
+              {accessDeniedReason}
+            </p>
+            {user.email && (
+              <p className="text-[12px] font-semibold text-[#787872]">
+                Email aktif: {user.email}
+              </p>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={() => void signOut(auth)}
+            className="w-full py-2.5 px-4 rounded-[10px] bg-[#111111] hover:bg-[#27272A] text-white text-[13px] font-bold flex items-center justify-center gap-2 cursor-pointer"
+          >
+            <LogOut className="w-4 h-4" />
+            Keluar dari Akun
+          </button>
+        </div>
+      </div>
+    )
+  }
+
   const orderSummaryLabel =
     orderType === 'dine_in'
       ? `${tableNumber}${customerName ? ` · ${customerName}` : ''}`
@@ -383,16 +457,36 @@ export function App() {
   return (
     <div className="h-dvh w-full overflow-hidden flex flex-col bg-[#F5F5F3] text-[#111111]">
       <TopBar
-        activeTab={activeTab}
-        onSelectTab={setActiveTab}
+        activeTab={resolvedTab}
+        onSelectTab={(tab) => {
+          if (currentPermissions[tab]) setActiveTab(tab)
+        }}
         storeName={db.settings.storeName}
         ownerName={ownerName}
         userLabel={userLabel}
+        currentRole={currentRole}
+        permissions={currentPermissions}
+        storesList={storesList}
+        activeStore={activeStore}
+        onSwitchStore={handleSwitchStore}
+        onManageStores={() => {
+          if (!currentPermissions.settings) return
+          setActiveTab('settings')
+          setTimeout(() => {
+            document
+              .getElementById('section-kelola-toko')
+              ?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+          }, 80)
+        }}
         isOnline={isOnline}
         activeOrdersCount={activeOrdersCount}
         heldOrdersCount={db.heldOrders.length}
-        onOpenHeldOrders={() => setShowHeldModal(true)}
-        onOpenShiftModal={() => setShowShiftModal(true)}
+        onOpenHeldOrders={() => {
+          if (currentPermissions.pos) setShowHeldModal(true)
+        }}
+        onOpenShiftModal={() => {
+          if (currentPermissions.shiftDrawer) setShowShiftModal(true)
+        }}
         onSignOut={() => {
           resetCartState()
           void signOut(auth)
@@ -415,7 +509,7 @@ export function App() {
           </div>
         ) : (
           <>
-            {activeTab === 'pos' && (
+            {resolvedTab === 'pos' && currentPermissions.pos && (
               <PosTerminal
                 categories={db.categories}
                 products={db.products}
@@ -437,14 +531,21 @@ export function App() {
                 onClearCart={resetCartState}
                 onHoldOrder={() => void handleHoldCurrentOrder()}
                 onOpenCheckout={() => setShowCheckout(true)}
-                onGoToCatalog={() => setActiveTab('catalog')}
+                onGoToCatalog={() => {
+                  if (currentPermissions.catalog) {
+                    setActiveTab('catalog')
+                  } else {
+                    notify('Hubungi pemilik toko untuk mengelola menu & stok.')
+                  }
+                }}
               />
             )}
 
-            {activeTab === 'orders' && (
+            {resolvedTab === 'orders' && currentPermissions.orders && (
               <OrdersView
                 transactions={db.transactions}
                 settings={db.settings}
+                canVoid={currentPermissions.voidOrder}
                 onVoidTransaction={async (id, reason) => {
                   try {
                     await voidTransaction(id, reason)
@@ -457,14 +558,19 @@ export function App() {
               />
             )}
 
-            {activeTab === 'catalog' && (
+            {resolvedTab === 'catalog' && currentPermissions.catalog && (
               <CatalogView
                 categories={db.categories}
                 products={db.products}
                 modifierGroups={db.modifierGroups}
+                storeName={db.settings.storeName}
                 onUpsertProduct={async (p) => {
                   await upsertProduct(p)
                   notify(`Menu "${p.name}" tersimpan ke Firestore & siap di Kasir.`)
+                }}
+                onBulkImportCatalog={async (cats, prods) => {
+                  await bulkImportCatalog(cats, prods)
+                  notify(`${prods.length} produk berhasil diimpor otomatis ke Firestore.`)
                 }}
                 onDeleteProduct={async (id) => {
                   try {
@@ -512,17 +618,44 @@ export function App() {
               />
             )}
 
-            {activeTab === 'reports' && (
-              <ReportsSettingsView db={db} />
+            {resolvedTab === 'reports' && currentPermissions.reports && (
+              <ReportsSettingsView
+                db={db}
+                storeName={db.settings.storeName}
+                onImportTransactions={async (txs) => {
+                  await bulkImportTransactions(txs)
+                  notify(`${txs.length} data penjualan berhasil diimpor otomatis ke Firestore.`)
+                }}
+              />
             )}
 
-            {activeTab === 'settings' && (
+            {resolvedTab === 'settings' && currentPermissions.settings && (
               <SettingsView
                 settings={db.settings}
                 onUpdateSettings={async (partial) => {
                   await updateSettings(partial)
                   notify('Pengaturan toko tersimpan ke Firestore.')
                 }}
+                storesList={storesList}
+                activeStore={activeStore}
+                currentUserEmail={user.email ?? undefined}
+                staffMembers={staffMembers}
+                onSwitchStore={handleSwitchStore}
+                onCreateStore={async (n) => {
+                  const id = await createStore(n)
+                  notify(`Toko "${n.trim()}" berhasil dibuat & diaktifkan.`)
+                  return id
+                }}
+                onRenameStore={async (id, n) => {
+                  await renameStore(id, n)
+                  notify(`Nama toko diperbarui menjadi "${n.trim()}".`)
+                }}
+                onDeleteBranchStore={async (id) => {
+                  await deleteBranchStore(id)
+                  notify('Toko cabang berhasil dihapus.')
+                }}
+                onUpsertStaffMember={upsertStaffMember}
+                onDeleteStaffMember={deleteStaffMember}
               />
             )}
           </>
@@ -536,7 +669,7 @@ export function App() {
           orderSummaryLabel={orderSummaryLabel}
           onClose={() => setShowCheckout(false)}
           onSaveQrisSettings={(qrisPatch) => void updateSettings(qrisPatch)}
-          onConfirmPayment={(p) => void handleConfirmPayment(p)}
+          onConfirmPayment={handleConfirmPayment}
         />
       )}
 
@@ -549,7 +682,7 @@ export function App() {
         />
       )}
 
-      {showHeldModal && (
+      {showHeldModal && currentPermissions.pos && (
         <HeldOrdersModal
           heldOrders={db.heldOrders}
           onClose={() => setShowHeldModal(false)}
@@ -558,7 +691,7 @@ export function App() {
         />
       )}
 
-      {showShiftModal && (
+      {showShiftModal && currentPermissions.shiftDrawer && (
         <ShiftDrawerModal
           shift={db.activeShift}
           transactions={db.transactions}
@@ -580,7 +713,7 @@ export function App() {
       {toast && (
         <div
           className={`no-print fixed ${
-            activeTab === 'pos' ? 'bottom-20 lg:bottom-5' : 'bottom-5'
+            resolvedTab === 'pos' ? 'bottom-20 lg:bottom-5' : 'bottom-5'
           } left-1/2 -translate-x-1/2 z-50 max-w-[calc(100vw-1.5rem)] px-4 py-2.5 rounded-full bg-[#111111] text-white text-[12.5px] font-semibold shadow-xl flex items-center gap-3`}
         >
           <span>{toast}</span>

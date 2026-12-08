@@ -22,7 +22,7 @@ interface CheckoutModalProps {
   orderSummaryLabel: string
   onClose: () => void
   onSaveQrisSettings: (patch: Partial<StoreSettings>) => void
-  onConfirmPayment: (payment: PaymentBreakdown) => void
+  onConfirmPayment: (payment: PaymentBreakdown) => Promise<void> | void
 }
 
 const QUICK_CASH_BILLS = [20000, 50000, 100000, 150000, 200000]
@@ -42,6 +42,8 @@ export function CheckoutModal({
     String(Math.floor(total / 2 / 1000) * 1000)
   )
   const [splitNonCashMethod, setSplitNonCashMethod] = useState<'qris' | 'card'>('qris')
+  const [submitting, setSubmitting] = useState(false)
+  const [submitError, setSubmitError] = useState('')
 
   // Real QRIS state
   const [qrisQrDataUrl, setQrisQrDataUrl] = useState<string>('')
@@ -149,39 +151,57 @@ export function CheckoutModal({
 
   const hasConfiguredQris = Boolean(dynamicQris || settings.qrisImageFallback)
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
+    if (submitting) return
+    setSubmitError('')
+
+    let payment: PaymentBreakdown
     if (method === 'cash') {
       if (!isCashEnough) return
-      onConfirmPayment({
+      payment = {
         method: 'cash',
         cashTendered,
         changeAmount,
-      })
+      }
     } else if (method === 'qris') {
       if (!hasConfiguredQris) return
-      onConfirmPayment({
+      payment = {
         method: 'qris',
         referenceCode: refCode.trim() || `QRIS-${Date.now().toString().slice(-5)}`,
-      })
+      }
     } else if (method === 'card') {
-      onConfirmPayment({
+      payment = {
         method: 'card',
         referenceCode: refCode.trim() || `EDC-${Date.now().toString().slice(-4)}`,
-      })
+      }
     } else {
-      onConfirmPayment({
+      payment = {
         method: 'split',
         cashPart: splitCashPart,
         nonCashPart: splitNonCashPart,
         nonCashMethod: splitNonCashMethod,
         referenceCode: refCode.trim() || undefined,
-      })
+      }
+    }
+
+    setSubmitting(true)
+    try {
+      await onConfirmPayment(payment)
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Gagal menyimpan transaksi. Periksa koneksi atau izin akses.'
+      setSubmitError(msg)
+    } finally {
+      setSubmitting(false)
     }
   }
 
   const canConfirm =
-    method === 'cash' ? isCashEnough : method === 'qris' ? hasConfiguredQris : true
+    !submitting &&
+    (method === 'cash' ? isCashEnough : method === 'qris' ? hasConfiguredQris : true)
 
   return (
     <div
@@ -582,22 +602,30 @@ export function CheckoutModal({
           )}
         </div>
 
-        <div className="px-4 sm:px-6 py-3.5 sm:py-4 border-t border-[#EFECE8] bg-[#FAFAF8] flex flex-wrap items-center justify-end gap-2">
-          <button
-            type="button"
-            onClick={onClose}
-            className="px-4 py-2.5 rounded-[10px] border border-[#E4E4E0] bg-white text-[13px] font-semibold text-[#52524E] hover:text-[#111111] cursor-pointer"
-          >
-            Kembali
-          </button>
-          <button
-            type="submit"
-            disabled={!canConfirm}
-            className="flex-1 sm:flex-initial justify-center px-5 sm:px-6 py-2.5 rounded-[10px] bg-[#0F7B47] hover:bg-[#0B6339] disabled:opacity-40 disabled:cursor-not-allowed active:scale-[0.99] text-white text-[13.5px] font-bold flex items-center gap-2 cursor-pointer transition-all shadow-[0_2px_8px_rgba(15,123,71,0.22)]"
-          >
-            <CheckCircle2 className="w-4 h-4 shrink-0" />
-            Konfirmasi &amp; Cetak Struk
-          </button>
+        <div className="px-4 sm:px-6 py-3.5 sm:py-4 border-t border-[#EFECE8] bg-[#FAFAF8] space-y-2.5">
+          {submitError && (
+            <div className="p-2.5 rounded-[9px] bg-[#FEF2F2] border border-[#FECACA] text-[12px] font-semibold text-[#DC2626]">
+              {submitError}
+            </div>
+          )}
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <button
+              type="button"
+              disabled={submitting}
+              onClick={onClose}
+              className="px-4 py-2.5 rounded-[10px] border border-[#E4E4E0] bg-white text-[13px] font-semibold text-[#52524E] hover:text-[#111111] disabled:opacity-50 cursor-pointer"
+            >
+              Kembali
+            </button>
+            <button
+              type="submit"
+              disabled={!canConfirm}
+              className="flex-1 sm:flex-initial justify-center px-5 sm:px-6 py-2.5 rounded-[10px] bg-[#0F7B47] hover:bg-[#0B6339] disabled:opacity-40 disabled:cursor-not-allowed active:scale-[0.99] text-white text-[13.5px] font-bold flex items-center gap-2 cursor-pointer transition-all shadow-[0_2px_8px_rgba(15,123,71,0.22)]"
+            >
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+              {submitting ? 'Menyimpan Transaksi...' : 'Konfirmasi & Cetak Struk'}
+            </button>
+          </div>
         </div>
       </form>
     </div>

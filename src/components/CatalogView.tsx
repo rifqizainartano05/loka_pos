@@ -3,6 +3,7 @@ import {
   Check,
   ChevronDown,
   Coffee,
+  Download,
   Edit3,
   FolderPlus,
   ImagePlus,
@@ -11,17 +12,28 @@ import {
   Search,
   SlidersHorizontal,
   Trash2,
+  Upload,
   X,
 } from 'lucide-react'
 import type { Category, ModifierGroup, Product } from '../types'
 import { formatIDR } from '../utils/format'
+import {
+  downloadProductTemplateCsv,
+  exportProductsToCsv,
+  parseProductsImportFile,
+} from '../utils/catalogCsv'
 import { TactileCheckbox } from './TactileCheckbox'
 
 interface CatalogViewProps {
   categories: Category[]
   products: Product[]
   modifierGroups: ModifierGroup[]
+  storeName?: string
   onUpsertProduct: (product: Product) => Promise<void>
+  onBulkImportCatalog?: (
+    categoriesToCreate: Category[],
+    productsToImport: Product[]
+  ) => Promise<void>
   onDeleteProduct: (productId: string) => Promise<void>
   onToggleAvailability: (productId: string) => Promise<void>
   onAdjustStock: (productId: string, delta: number) => Promise<void>
@@ -80,7 +92,9 @@ export function CatalogView({
   categories,
   products,
   modifierGroups,
+  storeName,
   onUpsertProduct,
+  onBulkImportCatalog,
   onDeleteProduct,
   onToggleAvailability,
   onAdjustStock,
@@ -115,6 +129,52 @@ export function CatalogView({
   const [savingMod, setSavingMod] = useState(false)
 
   const imageUploadRef = useRef<HTMLInputElement>(null)
+  const importFileRef = useRef<HTMLInputElement>(null)
+  const [importingCatalog, setImportingCatalog] = useState(false)
+  const [importFeedback, setImportFeedback] = useState<{
+    type: 'success' | 'error'
+    message: string
+  } | null>(null)
+
+  const handleImportCatalogFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    e.target.value = ''
+    if (!file || !onBulkImportCatalog) return
+
+    setImportingCatalog(true)
+    setImportFeedback(null)
+    try {
+      const rawText = await file.text()
+      const result = parseProductsImportFile(rawText, file.name, categories, products)
+      if (result.productsToImport.length === 0) {
+        setImportFeedback({
+          type: 'error',
+          message:
+            'Tidak ada baris produk valid yang ditemukan. Gunakan file Ekspor CSV/JSON atau Template CSV.',
+        })
+        return
+      }
+      await onBulkImportCatalog(result.categoriesToCreate, result.productsToImport)
+      const catNote =
+        result.categoriesToCreate.length > 0
+          ? ` (+${result.categoriesToCreate.length} kategori baru otomatis)`
+          : ''
+      const skipNote =
+        result.skippedRows > 0 ? `, ${result.skippedRows} baris dilewati` : ''
+      setImportFeedback({
+        type: 'success',
+        message: `Berhasil mengimpor ${result.productsToImport.length} produk secara otomatis${catNote}${skipNote}.`,
+      })
+    } catch (err) {
+      setImportFeedback({
+        type: 'error',
+        message:
+          err instanceof Error ? err.message : 'Gagal mengimpor data produk.',
+      })
+    } finally {
+      setImportingCatalog(false)
+    }
+  }
 
   const [newCatName, setNewCatName] = useState('')
   const [newCatAccent, setNewCatAccent] = useState(ACCENT_CHOICES[0])
@@ -351,6 +411,46 @@ export function CatalogView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <input
+            ref={importFileRef}
+            type="file"
+            accept=".csv,.json,text/csv,application/json"
+            onChange={handleImportCatalogFile}
+            className="hidden"
+          />
+          <button
+            type="button"
+            onClick={() => exportProductsToCsv(products, categories, storeName)}
+            disabled={products.length === 0}
+            className="px-3 py-2 rounded-[9px] border border-[#E4E4E0] bg-white hover:border-[#111111] disabled:opacity-45 disabled:cursor-not-allowed text-[12px] font-semibold text-[#111111] flex items-center gap-1.5 cursor-pointer transition-colors"
+            title="Ekspor seluruh data produk ke CSV"
+          >
+            <Download className="w-3.5 h-3.5 text-[#64645F]" />
+            Ekspor Produk
+          </button>
+          {onBulkImportCatalog && (
+            <>
+              <button
+                type="button"
+                onClick={downloadProductTemplateCsv}
+                className="px-3 py-2 rounded-[9px] border border-[#E4E4E0] bg-white hover:border-[#111111] text-[12px] font-semibold text-[#52524E] hover:text-[#111111] flex items-center gap-1.5 cursor-pointer transition-colors"
+                title="Unduh template CSV contoh produk"
+              >
+                <Download className="w-3.5 h-3.5 text-[#64645F]" />
+                Template CSV
+              </button>
+              <button
+                type="button"
+                disabled={importingCatalog}
+                onClick={() => importFileRef.current?.click()}
+                className="px-3 py-2 rounded-[9px] border border-[#0F7B47]/35 bg-[#ECFDF3] hover:bg-[#DDFBE9] disabled:opacity-50 text-[12px] font-bold text-[#0F7B47] flex items-center gap-1.5 cursor-pointer transition-colors"
+                title="Impor otomatis daftar menu dari file CSV / JSON tanpa mengetik manual"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                {importingCatalog ? 'Mengimpor...' : 'Impor Produk'}
+              </button>
+            </>
+          )}
           <button
             type="button"
             onClick={() => {
@@ -384,7 +484,26 @@ export function CatalogView({
         </div>
       </div>
 
-      <div className="flex-1 overflow-y-auto p-4 sm:p-6">
+      <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-4">
+        {importFeedback && (
+          <div
+            className={`px-4 py-3 rounded-[11px] border text-[12.5px] font-semibold flex items-center justify-between gap-3 ${
+              importFeedback.type === 'success'
+                ? 'bg-[#ECFDF3] border-[#A7F3D0] text-[#0F7B47]'
+                : 'bg-[#FEF2F2] border-[#FECACA] text-[#DC2626]'
+            }`}
+          >
+            <span>{importFeedback.message}</span>
+            <button
+              type="button"
+              onClick={() => setImportFeedback(null)}
+              className="p-1 rounded-md hover:bg-black/5 cursor-pointer shrink-0"
+              aria-label="Tutup pemberitahuan impor"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
         <div className="rounded-[14px] border border-[#E8E8E4] bg-white overflow-hidden shadow-[0_1px_3px_rgba(0,0,0,0.03)]">
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
@@ -637,7 +756,7 @@ export function CatalogView({
                   <input
                     type="number"
                     min={0}
-                    step={500}
+                    step="any"
                     value={editingProduct.price}
                     onChange={(e) =>
                       setEditingProduct({
@@ -655,7 +774,7 @@ export function CatalogView({
                   <input
                     type="number"
                     min={0}
-                    step={500}
+                    step="any"
                     value={editingProduct.cost}
                     onChange={(e) =>
                       setEditingProduct({
@@ -812,6 +931,7 @@ export function CatalogView({
                       <input
                         type="number"
                         min={0}
+                        step="any"
                         value={editingProduct.stock}
                         onChange={(e) => {
                           const s = Math.max(0, Number(e.target.value) || 0)
@@ -831,6 +951,7 @@ export function CatalogView({
                       <input
                         type="number"
                         min={0}
+                        step="any"
                         value={editingProduct.lowStockThreshold}
                         onChange={(e) =>
                           setEditingProduct({

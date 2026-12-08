@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { User } from 'firebase/auth'
 import {
   collection,
@@ -8,14 +8,17 @@ import {
   getDoc,
   getDocs,
   onSnapshot,
+  query,
   serverTimestamp,
   setDoc,
   updateDoc,
+  where,
   writeBatch,
 } from 'firebase/firestore'
 import { DEFAULT_STORE_SETTINGS } from '../data/seed'
 import {
   clearPendingOwnerName,
+  createStaffAuthAccount,
   db as firestoreDb,
   getPendingOwnerName,
 } from '../lib/firebase'
@@ -36,12 +39,81 @@ import type {
   Product,
   SelectedModifier,
   ShiftSession,
+  StaffMember,
+  StorePermissions,
+  StoreRole,
   StoreSettings,
+  StoreSummary,
   Transaction,
 } from '../types'
 import { calculateCartTotals, generateInvoiceNumber, toIsoString } from '../utils/format'
 
 const HEX_COLOR_RE = /^#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6})$/
+const EMAIL_RE = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/
+
+export const OWNER_PERMISSIONS: StorePermissions = {
+  pos: true,
+  orders: true,
+  voidOrder: true,
+  catalog: true,
+  reports: true,
+  settings: true,
+  shiftDrawer: true,
+}
+
+export const DEFAULT_EMPLOYEE_PERMISSIONS: StorePermissions = {
+  pos: true,
+  orders: true,
+  voidOrder: false,
+  catalog: false,
+  reports: false,
+  settings: false,
+  shiftDrawer: true,
+}
+
+export function normalizePermissions(
+  role: StoreRole,
+  raw?: Partial<Record<keyof StorePermissions, unknown>> | null
+): StorePermissions {
+  if (role === 'pemilik') {
+    return { ...OWNER_PERMISSIONS }
+  }
+  const src = raw ?? {}
+  return {
+    pos: typeof src.pos === 'boolean' ? src.pos : DEFAULT_EMPLOYEE_PERMISSIONS.pos,
+    orders: typeof src.orders === 'boolean' ? src.orders : DEFAULT_EMPLOYEE_PERMISSIONS.orders,
+    voidOrder:
+      typeof src.voidOrder === 'boolean' ? src.voidOrder : DEFAULT_EMPLOYEE_PERMISSIONS.voidOrder,
+    catalog: typeof src.catalog === 'boolean' ? src.catalog : DEFAULT_EMPLOYEE_PERMISSIONS.catalog,
+    reports: typeof src.reports === 'boolean' ? src.reports : DEFAULT_EMPLOYEE_PERMISSIONS.reports,
+    settings:
+      typeof src.settings === 'boolean' ? src.settings : DEFAULT_EMPLOYEE_PERMISSIONS.settings,
+    shiftDrawer:
+      typeof src.shiftDrawer === 'boolean'
+        ? src.shiftDrawer
+        : DEFAULT_EMPLOYEE_PERMISSIONS.shiftDrawer,
+  }
+}
+
+function activeStoreStorageKey(uid: string): string {
+  return `loka_pos_active_store_${uid}`
+}
+
+function loadSelectedStoreId(uid: string): string | null {
+  try {
+    return localStorage.getItem(activeStoreStorageKey(uid))
+  } catch {
+    return null
+  }
+}
+
+function saveSelectedStoreId(uid: string, storeId: string): void {
+  try {
+    localStorage.setItem(activeStoreStorageKey(uid), storeId)
+  } catch {
+    // Ignore storage quota errors
+  }
+}
 
 function settingsStorageKey(uid: string): string {
   return `loka_pos_settings_${uid}`
@@ -523,7 +595,14 @@ const LEGACY_SEEDED_CATEGORY_IDS = new Set([
 ])
 
 export function usePosStore(user: User | null) {
+  const [ownedStoreDocs, setOwnedStoreDocs] = useState<Array<{ id: string; data: StoreProfile }>>([])
+  const [sharedAccessDocs, setSharedAccessDocs] = useState<
+    Array<StaffMember & { storeName: string }>
+  >([])
+  const [selectedStoreId, setSelectedStoreId] = useState<string | null>(null)
+  const [accessDeniedReason, setAccessDeniedReason] = useState<string>('')
   const [storeProfile, setStoreProfile] = useState<StoreProfile | null>(null)
+  const [staffMembers, setStaffMembers] = useState<StaffMember[]>([])
   const [settings, setSettings] = useState<StoreSettings>({ ...DEFAULT_STORE_SETTINGS })
   const [activeShift, setActiveShift] = useState<ShiftSession>(() => createFreshLocalShift())
   const [categories, setCategories] = useState<Category[]>([])
@@ -539,11 +618,17 @@ export function usePosStore(user: User | null) {
   const productCreatedAtRef = useRef<Map<string, boolean>>(new Map())
   const settingsCreatedAtRef = useRef<boolean>(false)
 
+  // Step 1: Discover all accessible stores for signed-in user (owned stores + invited/staff stores)
   useEffect(() => {
     if (!user) {
       setLoading(false)
       setFirestoreError('')
+      setOwnedStoreDocs([])
+      setSharedAccessDocs([])
+      setSelectedStoreId(null)
+      setAccessDeniedReason('')
       setStoreProfile(null)
+      setStaffMembers([])
       setSettings({ ...DEFAULT_STORE_SETTINGS })
       setActiveShift(createFreshLocalShift())
       setCategories([])
@@ -561,22 +646,264 @@ export function usePosStore(user: User | null) {
     let cancelled = false
     const uid = user.uid
     const storeRef = doc(firestoreDb, 'stores', uid)
+    const safeEmail = (user.email ?? '').trim().toLowerCase()
 
-    const initialSettings = loadLocalSettings(uid)
-    setSettings(initialSettings)
-    setActiveShift(loadLocalShift(uid, initialSettings.cashierName))
     setLoading(true)
     setFirestoreError('')
+    setAccessDeniedReason('')
+    setSelectedStoreId(loadSelectedStoreId(uid))
+
+    const bootstrapStore = async () => {
+      let currentStep = 'init'
+      try {
+        const pendingName = getPendingOwnerName()
+        if (pendingName) {
+          clearPendingOwnerName()
+        }
+        const rawNamaToko = (
+          pendingName ||
+          user.displayName?.trim() ||
+          (user.email ? user.email.split('@')[0] : 'Toko Loka')
+        )
+          .replace(/[<>\\{}]/g, '')
+          .trim()
+        const safeNamaToko =
+          rawNamaToko.length >= 2 ? rawNamaToko.slice(0, 80) : `${rawNamaToko || 'Toko'} POS`
+
+        currentStep = 'store:discover'
+        const [primarySnap, ownedSnap, accessSnap] = await Promise.all([
+          getDoc(storeRef),
+          getDocs(query(collection(firestoreDb, 'stores'), where('ownerUid', '==', uid))),
+          safeEmail
+            ? getDocs(
+                query(collection(firestoreDb, 'store_access'), where('email', '==', safeEmail))
+              )
+            : Promise.resolve(null),
+        ])
+
+        const accessList = accessSnap
+          ? accessSnap.docs.map((d) => d.data() as { active?: boolean })
+          : []
+        const hasAnyAccessEntry = accessList.length > 0
+        const hasActiveStaffInvite = accessList.some((a) => a.active === true)
+
+        const shouldCreatePrimaryOwnerStore =
+          Boolean(pendingName) ||
+          primarySnap.exists() ||
+          (ownedSnap.empty && !hasAnyAccessEntry)
+
+        if (shouldCreatePrimaryOwnerStore) {
+          if (!primarySnap.exists()) {
+            currentStep = 'store:set'
+            await setDoc(storeRef, {
+              ownerUid: uid,
+              namaToko: safeNamaToko,
+              email: safeEmail,
+              passwordPolicyVerified: true,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            })
+          } else {
+            const existing = primarySnap.data() as StoreProfile
+            const existingName =
+              existing.namaToko?.trim() ||
+              existing.ownerName?.trim() ||
+              existing.namaPemilik?.trim() ||
+              existing.displayName?.trim() ||
+              ''
+            const nextName = pendingName ? safeNamaToko : existingName || safeNamaToko
+            const nextEmail = safeEmail || (existing.email ?? '').trim().toLowerCase()
+            if (
+              nextName !== (existing.namaToko ?? '') ||
+              nextEmail !== (existing.email ?? '') ||
+              existing.passwordPolicyVerified !== true
+            ) {
+              currentStep = 'store:update'
+              await updateDoc(storeRef, {
+                namaToko: nextName,
+                email: nextEmail,
+                passwordPolicyVerified: true,
+                updatedAt: serverTimestamp(),
+              })
+            }
+          }
+        } else if (ownedSnap.empty && hasAnyAccessEntry && !hasActiveStaffInvite && !cancelled) {
+          setAccessDeniedReason(
+            'Akses karyawan Anda saat ini dinonaktifkan oleh Pemilik toko. Hubungi Pemilik toko untuk mengaktifkan kembali akses Anda.'
+          )
+        }
+      } catch (err) {
+        console.error('[Loka POS Firestore]', currentStep, err)
+        if (!cancelled) {
+          const msg = err instanceof Error ? err.message : 'Gagal menghubungkan ke Firestore.'
+          setFirestoreError(`[${currentStep}] ${msg}`)
+        }
+      } finally {
+        if (!cancelled) {
+          setLoading(false)
+        }
+      }
+    }
+
+    void bootstrapStore()
+
+    const unsubOwnedStores = onSnapshot(
+      query(collection(firestoreDb, 'stores'), where('ownerUid', '==', uid)),
+      (snap) => {
+        const docs = snap.docs.map((d) => ({
+          id: d.id,
+          data: d.data() as StoreProfile,
+        }))
+        setOwnedStoreDocs(docs)
+      },
+      (err) => {
+        console.error('[Loka POS stores listen]', err)
+      }
+    )
+
+    const unsubSharedAccess = safeEmail
+      ? onSnapshot(
+          query(collection(firestoreDb, 'store_access'), where('email', '==', safeEmail)),
+          (snap) => {
+            const list = snap.docs.map((d) => {
+              const raw = d.data() as Record<string, unknown>
+              const role: StoreRole = raw.role === 'pemilik' ? 'pemilik' : 'karyawan'
+              return {
+                id: String(raw.id ?? d.id),
+                storeId: String(raw.storeId ?? ''),
+                storeName: String(raw.storeName ?? 'Toko'),
+                ownerUid: String(raw.ownerUid ?? ''),
+                email: String(raw.email ?? safeEmail).toLowerCase(),
+                displayName: String(raw.displayName ?? safeEmail),
+                role,
+                permissions: normalizePermissions(
+                  role,
+                  isPlainObject(raw.permissions) ? raw.permissions : undefined
+                ),
+                active: Boolean(raw.active),
+              }
+            })
+            setSharedAccessDocs(list)
+          },
+          (err) => {
+            console.error('[Loka POS store_access listen]', err)
+          }
+        )
+      : () => {}
+
+    return () => {
+      cancelled = true
+      unsubOwnedStores()
+      unsubSharedAccess()
+    }
+  }, [user])
+
+  const storesList = useMemo<StoreSummary[]>(() => {
+    if (!user) return []
+    const uid = user.uid
+    const map = new Map<string, StoreSummary>()
+
+    for (const entry of ownedStoreDocs) {
+      map.set(entry.id, {
+        id: entry.id,
+        namaToko:
+          entry.data.namaToko?.trim() ||
+          entry.data.ownerName?.trim() ||
+          entry.data.displayName?.trim() ||
+          'Toko',
+        email: (entry.data.email ?? user.email ?? '').trim().toLowerCase(),
+        ownerUid: entry.data.ownerUid || uid,
+        role: 'pemilik',
+        permissions: { ...OWNER_PERMISSIONS },
+        isPrimaryOwner: true,
+        active: true,
+      })
+    }
+
+    for (const acc of sharedAccessDocs) {
+      if (!acc.storeId || !acc.active) continue
+      if (map.has(acc.storeId)) continue
+      map.set(acc.storeId, {
+        id: acc.storeId,
+        namaToko: acc.storeName || 'Toko',
+        email: acc.email,
+        ownerUid: acc.ownerUid,
+        role: acc.role,
+        permissions: normalizePermissions(acc.role, acc.permissions),
+        isPrimaryOwner: false,
+        active: acc.active,
+      })
+    }
+
+    return Array.from(map.values()).sort((a, b) => {
+      if (a.id === uid && b.id !== uid) return -1
+      if (b.id === uid && a.id !== uid) return 1
+      if (a.isPrimaryOwner !== b.isPrimaryOwner) return a.isPrimaryOwner ? -1 : 1
+      return a.namaToko.localeCompare(b.namaToko)
+    })
+  }, [user, ownedStoreDocs, sharedAccessDocs])
+
+  const activeStore = useMemo<StoreSummary | null>(() => {
+    if (storesList.length === 0) return null
+    if (selectedStoreId) {
+      const matched = storesList.find((s) => s.id === selectedStoreId)
+      if (matched) return matched
+    }
+    return storesList[0]
+  }, [storesList, selectedStoreId])
+
+  const activeStoreId = activeStore?.id ?? null
+  const currentRole: StoreRole = activeStore?.role ?? 'pemilik'
+  const currentPermissions: StorePermissions = useMemo(
+    () => activeStore?.permissions ?? { ...OWNER_PERMISSIONS },
+    [activeStore]
+  )
+  const isOriginalOwner = Boolean(
+    user && activeStore && (activeStore.ownerUid === user.uid || activeStore.id === user.uid)
+  )
+
+  const switchStore = useCallback(
+    (storeId: string) => {
+      if (!user) return
+      setSelectedStoreId(storeId)
+      saveSelectedStoreId(user.uid, storeId)
+    },
+    [user]
+  )
+
+  // Step 2: Subscribe to collections for the active store respecting RBAC permissions
+  useEffect(() => {
+    if (!user || !activeStoreId) return
+
+    const storeId = activeStoreId
+    const initialSettings = loadLocalSettings(storeId)
+    if (activeStore?.namaToko && initialSettings.storeName === DEFAULT_STORE_SETTINGS.storeName) {
+      initialSettings.storeName = activeStore.namaToko
+    }
+    setSettings(initialSettings)
+    setActiveShift(loadLocalShift(storeId, initialSettings.cashierName))
+    setFirestoreError('')
+    setCategories([])
+    setModifierGroups([])
+    setProducts([])
+    setTransactions([])
+    setFinancialReports([])
+    setHeldOrders([])
+    setStaffMembers([])
+    categoryCreatedAtRef.current.clear()
+    productCreatedAtRef.current.clear()
+    settingsCreatedAtRef.current = false
 
     const cleanupLegacyData = async () => {
+      if (!isOriginalOwner) return
       try {
         const [oldAccountSnap, oldSettingsSnap, oldShiftsSnap, catSnap, prodSnap] =
           await Promise.all([
-            getDocs(collection(firestoreDb, 'stores', uid, 'daftar_akun')),
-            getDocs(collection(firestoreDb, 'stores', uid, 'laporan_settings')),
-            getDocs(collection(firestoreDb, 'stores', uid, 'laporan_shifts')),
-            getDocs(collection(firestoreDb, 'stores', uid, 'menu_categories')),
-            getDocs(collection(firestoreDb, 'stores', uid, 'menu_products')),
+            getDocs(collection(firestoreDb, 'stores', storeId, 'daftar_akun')),
+            getDocs(collection(firestoreDb, 'stores', storeId, 'laporan_settings')),
+            getDocs(collection(firestoreDb, 'stores', storeId, 'laporan_shifts')),
+            getDocs(collection(firestoreDb, 'stores', storeId, 'menu_categories')),
+            getDocs(collection(firestoreDb, 'stores', storeId, 'menu_products')),
           ])
 
         const usedCatIds = new Set(
@@ -604,97 +931,27 @@ export function usePosStore(user: User | null) {
       }
     }
 
-    const bootstrapStore = async () => {
-      let currentStep = 'init'
-      try {
-        const pendingName = getPendingOwnerName()
-        if (pendingName) {
-          clearPendingOwnerName()
-        }
-        const rawNamaToko = (
-          pendingName ||
-          user.displayName?.trim() ||
-          (user.email ? user.email.split('@')[0] : 'Toko Loka')
-        )
-          .replace(/[<>\\{}]/g, '')
-          .trim()
-        const safeNamaToko =
-          rawNamaToko.length >= 2 ? rawNamaToko.slice(0, 80) : `${rawNamaToko || 'Toko'} POS`
-        const safeEmail = (user.email ?? '').trim().toLowerCase()
-
-        currentStep = 'store:get'
-        const storeSnap = await getDoc(storeRef)
-        if (!storeSnap.exists()) {
-          currentStep = 'store:set'
-          await setDoc(storeRef, {
-            ownerUid: uid,
-            namaToko: safeNamaToko,
-            email: safeEmail,
-            passwordPolicyVerified: true,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          })
-        } else {
-          const existing = storeSnap.data() as StoreProfile
-          const existingName =
-            existing.namaToko?.trim() ||
-            existing.ownerName?.trim() ||
-            existing.namaPemilik?.trim() ||
-            existing.displayName?.trim() ||
-            ''
-          const nextName = pendingName ? safeNamaToko : existingName || safeNamaToko
-          const nextEmail = safeEmail || (existing.email ?? '').trim().toLowerCase()
-          if (
-            nextName !== (existing.namaToko ?? '') ||
-            nextEmail !== (existing.email ?? '') ||
-            existing.passwordPolicyVerified !== true
-          ) {
-            currentStep = 'store:update'
-            await updateDoc(storeRef, {
-              namaToko: nextName,
-              email: nextEmail,
-              passwordPolicyVerified: true,
-              updatedAt: serverTimestamp(),
-            })
-          }
-        }
-
-        await cleanupLegacyData()
-      } catch (err) {
-        console.error('[Loka POS Firestore]', currentStep, err)
-        if (!cancelled) {
-          const msg = err instanceof Error ? err.message : 'Gagal menghubungkan ke Firestore.'
-          setFirestoreError(`[${currentStep}] ${msg}`)
-        }
-      } finally {
-        if (!cancelled) {
-          setLoading(false)
-        }
-      }
-    }
-
-    void bootstrapStore()
+    void cleanupLegacyData()
 
     const reportListenError = (label: string, err: { message: string }) => {
       console.error('[Loka POS Firestore listen]', label, err)
-      setFirestoreError(`[listen:${label}] ${err.message}`)
+      setFirestoreError(`[${label}] ${err.message}`)
     }
 
     const unsubStore = onSnapshot(
-      storeRef,
+      doc(firestoreDb, 'stores', storeId),
       (snap) => {
         if (snap.exists()) {
           setStoreProfile(snap.data() as StoreProfile)
         }
       },
       (err) => {
-        reportListenError('store', err)
+        reportListenError('toko', err)
       }
     )
 
-    // Halaman Menu & Stok subcollections (menu_categories & menu_products terpisah di bawah stores/{uid})
     const unsubCategories = onSnapshot(
-      collection(firestoreDb, 'stores', uid, 'menu_categories'),
+      collection(firestoreDb, 'stores', storeId, 'menu_categories'),
       (snap) => {
         const nextCreatedAt = new Map<string, boolean>()
         const list = snap.docs.map((d) => {
@@ -707,12 +964,12 @@ export function usePosStore(user: User | null) {
         setCategories(list)
       },
       (err) => {
-        reportListenError('categories', err)
+        reportListenError('kategori', err)
       }
     )
 
     const unsubModifiers = onSnapshot(
-      collection(firestoreDb, 'stores', uid, 'menu_modifiers'),
+      collection(firestoreDb, 'stores', storeId, 'menu_modifiers'),
       (snap) => {
         const list = snap.docs
           .map((d) => normalizeModifierGroup(d.id, d.data() as Record<string, unknown>))
@@ -720,12 +977,12 @@ export function usePosStore(user: User | null) {
         setModifierGroups(list)
       },
       (err) => {
-        reportListenError('modifiers', err)
+        reportListenError('varian', err)
       }
     )
 
     const unsubProducts = onSnapshot(
-      collection(firestoreDb, 'stores', uid, 'menu_products'),
+      collection(firestoreDb, 'stores', storeId, 'menu_products'),
       (snap) => {
         const nextCreatedAt = new Map<string, boolean>()
         const list = snap.docs.map((d) => {
@@ -738,79 +995,126 @@ export function usePosStore(user: User | null) {
         setProducts(list)
       },
       (err) => {
-        reportListenError('products', err)
+        reportListenError('produk', err)
       }
     )
 
-    // Halaman Kasir subcollection
-    const unsubHeld = onSnapshot(
-      collection(firestoreDb, 'stores', uid, 'kasir_holds'),
-      (snap) => {
-        const list = snap.docs
-          .map((d) => normalizeHeldOrder(d.id, d.data() as Record<string, unknown>))
-          .sort((a, b) => b.heldAt.localeCompare(a.heldAt))
-        setHeldOrders(list)
-      },
-      (err) => {
-        reportListenError('holds', err)
-      }
-    )
+    const unsubHeld = currentPermissions.pos
+      ? onSnapshot(
+          collection(firestoreDb, 'stores', storeId, 'kasir_holds'),
+          (snap) => {
+            const list = snap.docs
+              .map((d) => normalizeHeldOrder(d.id, d.data() as Record<string, unknown>))
+              .sort((a, b) => b.heldAt.localeCompare(a.heldAt))
+            setHeldOrders(list)
+          },
+          (err) => {
+            reportListenError('pesanan-ditahan', err)
+          }
+        )
+      : () => {}
 
-    // Halaman Pesanan subcollection
-    const unsubOrders = onSnapshot(
-      collection(firestoreDb, 'stores', uid, 'pesanan_orders'),
-      (snap) => {
-        const list = snap.docs
-          .map((d) => normalizeTransaction(d.id, d.data() as Record<string, unknown>))
-          .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-        setTransactions(list)
-      },
-      (err) => {
-        reportListenError('orders', err)
-      }
-    )
+    const canReadOrders =
+      currentPermissions.pos ||
+      currentPermissions.orders ||
+      currentPermissions.reports ||
+      currentPermissions.shiftDrawer
 
-    // Halaman Laporan unified subcollection: laporan_jualan (hanya ditulis saat Tutup Shift jika ada transaksi)
-    const unsubFinancialReports = onSnapshot(
-      collection(firestoreDb, 'stores', uid, 'laporan_jualan'),
-      (snap) => {
-        const list = snap.docs
-          .map((d) => normalizeFinancialReport(d.id, d.data() as Record<string, unknown>))
-          .sort((a, b) => b.closedAt.localeCompare(a.closedAt))
-        setFinancialReports(list)
-      },
-      (err) => {
-        reportListenError('laporan_jualan', err)
-      }
-    )
+    const unsubOrders = canReadOrders
+      ? onSnapshot(
+          collection(firestoreDb, 'stores', storeId, 'pesanan_orders'),
+          (snap) => {
+            const list = snap.docs
+              .map((d) => normalizeTransaction(d.id, d.data() as Record<string, unknown>))
+              .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+            setTransactions(list)
+          },
+          (err) => {
+            reportListenError('pesanan', err)
+          }
+        )
+      : () => {}
 
-    // Halaman Pengaturan subcollection terpisah: stores/{uid}/pengaturan_toko
+    const canReadReports = currentPermissions.reports || currentPermissions.shiftDrawer
+    const unsubFinancialReports = canReadReports
+      ? onSnapshot(
+          collection(firestoreDb, 'stores', storeId, 'laporan_jualan'),
+          (snap) => {
+            const list = snap.docs
+              .map((d) => normalizeFinancialReport(d.id, d.data() as Record<string, unknown>))
+              .sort((a, b) => b.closedAt.localeCompare(a.closedAt))
+            setFinancialReports(list)
+          },
+          (err) => {
+            reportListenError('laporan', err)
+          }
+        )
+      : () => {}
+
     const unsubSettings = onSnapshot(
-      doc(firestoreDb, 'stores', uid, 'pengaturan_toko', 'default'),
+      doc(firestoreDb, 'stores', storeId, 'pengaturan_toko', 'default'),
       (snap) => {
         if (snap.exists()) {
           const data = snap.data() as Record<string, unknown>
           settingsCreatedAtRef.current = Boolean(data.createdAt)
           const normalized = normalizeStoreSettings(data)
           setSettings(normalized)
-          saveLocalSettings(uid, normalized)
+          saveLocalSettings(storeId, normalized)
           setActiveShift((prev) => {
             if (prev.cashierName === normalized.cashierName) return prev
             const nextShift = { ...prev, cashierName: normalized.cashierName }
-            saveLocalShift(uid, nextShift)
+            saveLocalShift(storeId, nextShift)
             return nextShift
           })
         } else {
           settingsCreatedAtRef.current = false
+          const base = {
+            ...DEFAULT_STORE_SETTINGS,
+            storeName: activeStore?.namaToko || DEFAULT_STORE_SETTINGS.storeName,
+          }
+          setSettings(base)
         }
       },
       (err) => {
-        reportListenError('pengaturan_toko', err)
+        reportListenError('pengaturan', err)
       }
     )
 
+    const canReadStaff = isOriginalOwner || currentRole === 'pemilik' || currentPermissions.settings
+    const unsubStaff = canReadStaff
+      ? onSnapshot(
+          collection(firestoreDb, 'stores', storeId, 'staff_members'),
+          (snap) => {
+            const list: StaffMember[] = snap.docs
+              .map((d) => {
+                const raw = d.data() as Record<string, unknown>
+                const role: StoreRole = raw.role === 'pemilik' ? 'pemilik' : 'karyawan'
+                return {
+                  id: String(raw.id ?? d.id),
+                  storeId: String(raw.storeId ?? storeId),
+                  ownerUid: String(raw.ownerUid ?? ''),
+                  email: String(raw.email ?? d.id).toLowerCase(),
+                  displayName: String(raw.displayName ?? d.id),
+                  role,
+                  permissions: normalizePermissions(
+                    role,
+                    isPlainObject(raw.permissions) ? raw.permissions : undefined
+                  ),
+                  active: raw.active !== false,
+                  createdAt: toIsoString(raw.createdAt),
+                  updatedAt: toIsoString(raw.updatedAt),
+                }
+              })
+              .sort((a, b) => a.displayName.localeCompare(b.displayName))
+            setStaffMembers(list)
+          },
+          (err) => {
+            reportListenError('akses-staf', err)
+          }
+        )
+      : () => {}
+
     return () => {
-      cancelled = true
       unsubStore()
       unsubCategories()
       unsubModifiers()
@@ -819,18 +1123,30 @@ export function usePosStore(user: User | null) {
       unsubOrders()
       unsubFinancialReports()
       unsubSettings()
+      unsubStaff()
     }
-  }, [user])
+  }, [
+    user,
+    activeStoreId,
+    activeStore?.namaToko,
+    isOriginalOwner,
+    currentRole,
+    currentPermissions.pos,
+    currentPermissions.orders,
+    currentPermissions.reports,
+    currentPermissions.shiftDrawer,
+    currentPermissions.settings,
+  ])
 
   const ownerName =
-    storeProfile?.namaToko?.trim() ||
-    storeProfile?.ownerName?.trim() ||
-    storeProfile?.namaPemilik?.trim() ||
-    storeProfile?.displayName?.trim() ||
-    user?.displayName?.trim() ||
-    storeProfile?.email?.trim() ||
-    user?.email?.trim() ||
-    ''
+    currentRole === 'karyawan'
+      ? user?.displayName?.trim() || user?.email?.trim() || ''
+      : storeProfile?.ownerName?.trim() ||
+        storeProfile?.namaPemilik?.trim() ||
+        user?.displayName?.trim() ||
+        storeProfile?.email?.trim() ||
+        user?.email?.trim() ||
+        ''
 
   const db: PosDatabase = {
     settings,
@@ -853,73 +1169,174 @@ export function usePosStore(user: User | null) {
       discount: DiscountConfig | null
       payment: PaymentBreakdown
     }): Promise<Transaction> => {
-      if (!user) throw new Error('Pengguna belum login.')
-      const uid = user.uid
-      const totals = calculateCartTotals(params.items, params.discount, settings)
-      const invoiceNumber = generateInvoiceNumber(transactions)
+      const storeId = activeStoreId
+      if (!user || !storeId) {
+        throw new Error('Pengguna belum login atau toko aktif belum siap.')
+      }
+      if (!Array.isArray(params.items) || params.items.length === 0) {
+        throw new Error('Keranjang pesanan kosong.')
+      }
+
+      const sanitizeModifiers = (mods: SelectedModifier[]): SelectedModifier[] =>
+        (Array.isArray(mods) ? mods : []).slice(0, 30).map((m, idx) => ({
+          groupId: String(m.groupId || `mg-${idx}`).slice(0, 64),
+          groupName: String(m.groupName || '').slice(0, 80),
+          optionId: String(m.optionId || `opt-${idx}`).slice(0, 64),
+          optionLabel: String(m.optionLabel || '').slice(0, 80),
+          priceDelta: Math.min(100000000, Math.max(0, Math.round(Number(m.priceDelta) || 0))),
+        }))
+
+      const sanitizedItems: CartItem[] = params.items.slice(0, 200).map((item, idx) => {
+        const basePrice = Math.min(100000000, Math.max(0, Math.round(Number(item.basePrice) || 0)))
+        const unitPrice = Math.min(
+          100000000,
+          Math.max(0, Math.round(Number(item.unitPrice ?? basePrice) || 0))
+        )
+        const cost = Math.min(100000000, Math.max(0, Math.round(Number(item.cost) || 0)))
+        const quantity = Math.min(10000, Math.max(1, Math.round(Number(item.quantity) || 1)))
+        return {
+          cartItemId: String(item.cartItemId || `ci-${idx}`).slice(0, 64),
+          productId: String(item.productId || '').slice(0, 64),
+          sku: String(item.sku || '').slice(0, 40),
+          name: String(item.name || 'Menu').trim().slice(0, 120) || 'Menu',
+          basePrice,
+          cost,
+          unitPrice,
+          quantity,
+          modifiers: sanitizeModifiers(item.modifiers),
+          note: String(item.note || '').trim().slice(0, 200),
+        }
+      })
+
+      const totals = calculateCartTotals(sanitizedItems, params.discount, settings)
+      const invoiceNumber = String(generateInvoiceNumber(transactions) || `INV-${Date.now()}`).slice(
+        0,
+        40
+      )
       const txId = `tx-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
       const createdAt = new Date().toISOString()
+
+      const refTrim =
+        typeof params.payment.referenceCode === 'string' && params.payment.referenceCode.trim()
+          ? params.payment.referenceCode.trim().slice(0, 100)
+          : undefined
+
+      let sanitizedPayment: PaymentBreakdown
+      if (params.payment.method === 'cash') {
+        const rawTendered = Math.round(Number(params.payment.cashTendered) || 0)
+        if (rawTendered < totals.total - 1) {
+          throw new Error('Nominal tunai kurang dari total pembayaran.')
+        }
+        const cashTendered = Math.max(totals.total, rawTendered)
+        sanitizedPayment = {
+          method: 'cash',
+          cashTendered,
+          changeAmount: Math.max(0, cashTendered - totals.total),
+        }
+      } else if (params.payment.method === 'split') {
+        const cashPart = Math.min(
+          totals.total,
+          Math.max(0, Math.round(Number(params.payment.cashPart) || 0))
+        )
+        const nonCashPart = Math.max(0, totals.total - cashPart)
+        sanitizedPayment = {
+          method: 'split',
+          cashPart,
+          nonCashPart,
+          nonCashMethod: params.payment.nonCashMethod === 'card' ? 'card' : 'qris',
+          ...(refTrim ? { referenceCode: refTrim } : {}),
+        }
+      } else {
+        sanitizedPayment = {
+          method: params.payment.method === 'card' ? 'card' : 'qris',
+          ...(refTrim ? { referenceCode: refTrim } : {}),
+        }
+      }
+
+      const discountLabel =
+        params.discount?.label && params.discount.label.trim()
+          ? params.discount.label.trim().slice(0, 100)
+          : undefined
 
       const newTx: Transaction = {
         id: txId,
         invoiceNumber,
         createdAt,
-        orderType: params.orderType,
-        tableNumber: params.orderType === 'dine_in' ? params.tableNumber : '',
-        customerName: params.customerName.trim(),
-        cashierName: settings.cashierName.trim(),
-        shiftId: activeShift.id || 'local-shift',
-        items: params.items,
+        orderType:
+          params.orderType === 'takeaway' || params.orderType === 'delivery'
+            ? params.orderType
+            : 'dine_in',
+        tableNumber:
+          params.orderType === 'dine_in' ? String(params.tableNumber ?? '').trim().slice(0, 60) : '',
+        customerName: String(params.customerName ?? '').trim().slice(0, 100),
+        cashierName: String(settings.cashierName || user.displayName || '').trim().slice(0, 100),
+        shiftId: String(activeShift.id || 'local-shift').trim().slice(0, 64),
+        items: sanitizedItems,
         subtotal: totals.subtotal,
-        discountAmount: totals.discountAmount,
-        discountLabel: params.discount?.label,
+        discountAmount: Math.min(totals.subtotal, totals.discountAmount),
+        ...(discountLabel ? { discountLabel } : {}),
         serviceChargeRate: totals.serviceChargeRate,
         serviceChargeAmount: totals.serviceChargeAmount,
         taxRate: totals.taxRate,
         taxAmount: totals.taxAmount,
         total: totals.total,
-        payment: params.payment,
+        payment: sanitizedPayment,
         kitchenStatus: 'preparing',
         status: 'paid',
       }
 
-      const qtyByProduct = new Map<string, number>()
-      for (const item of params.items) {
-        qtyByProduct.set(item.productId, (qtyByProduct.get(item.productId) ?? 0) + item.quantity)
+      // Simpan transaksi utama ke pesanan_orders terlebih dahulu agar struk selalu diproses aman
+      try {
+        await setDoc(
+          doc(firestoreDb, 'stores', storeId, 'pesanan_orders', txId),
+          stripUndefined({
+            ...newTx,
+            serverCreatedAt: serverTimestamp(),
+          })
+        )
+      } catch (err) {
+        console.error('[Loka POS completeSale]', err)
+        throw err instanceof Error
+          ? err
+          : new Error('Gagal menyimpan transaksi ke Firestore.')
       }
 
-      // Hanya simpan ke pesanan_orders; laporan_jualan ditulis ONLY saat Tutup Shift jika ada data pesanan
-      const batch = writeBatch(firestoreDb)
-      batch.set(
-        doc(firestoreDb, 'stores', uid, 'pesanan_orders', txId),
-        stripUndefined({
-          ...newTx,
-          serverCreatedAt: serverTimestamp(),
-        })
-      )
-
+      // Kurangi stok terpantau di menu_products (terisolasi agar doc produk lama/terhapus tidak membatalkan transaksi lunas)
+      const qtyByProduct = new Map<string, number>()
+      for (const item of sanitizedItems) {
+        qtyByProduct.set(item.productId, (qtyByProduct.get(item.productId) ?? 0) + item.quantity)
+      }
+      const stockBatch = writeBatch(firestoreDb)
+      let hasStockUpdates = false
       for (const prod of products) {
         if (!prod.trackStock) continue
         const soldQty = qtyByProduct.get(prod.id) ?? 0
         if (soldQty === 0) continue
-        const nextStock = Math.max(0, prod.stock - soldQty)
-        batch.update(doc(firestoreDb, 'stores', uid, 'menu_products', prod.id), {
+        const nextStock = Math.max(0, Math.round(prod.stock - soldQty))
+        stockBatch.update(doc(firestoreDb, 'stores', storeId, 'menu_products', prod.id), {
           stock: nextStock,
-          available: nextStock > 0 ? prod.available : false,
+          available: nextStock > 0 ? Boolean(prod.available) : false,
           updatedAt: serverTimestamp(),
         })
+        hasStockUpdates = true
+      }
+      if (hasStockUpdates) {
+        try {
+          await stockBatch.commit()
+        } catch (stockErr) {
+          console.warn('[Loka POS stock decrement skipped]', stockErr)
+        }
       }
 
-      await batch.commit()
       return newTx
     },
-    [user, settings, transactions, activeShift.id, products]
+    [user, activeStoreId, settings, transactions, activeShift.id, products]
   )
 
   const voidTransaction = useCallback(
     async (txId: string, reason: string) => {
-      if (!user) return
-      const uid = user.uid
+      if (!user || !activeStoreId) return
+      const storeId = activeStoreId
       const target = transactions.find((t) => t.id === txId)
       if (!target || target.status === 'void') return
 
@@ -928,55 +1345,61 @@ export function usePosStore(user: User | null) {
         restoreQty.set(item.productId, (restoreQty.get(item.productId) ?? 0) + item.quantity)
       }
 
-      const voidReason = reason.trim() || 'Dibatalkan kasir'
+      const voidReason = reason.trim().slice(0, 500) || 'Dibatalkan kasir'
       const voidedAt = new Date().toISOString()
 
-      const batch = writeBatch(firestoreDb)
-      batch.update(doc(firestoreDb, 'stores', uid, 'pesanan_orders', txId), {
+      await updateDoc(doc(firestoreDb, 'stores', storeId, 'pesanan_orders', txId), {
         status: 'void',
         kitchenStatus: 'completed',
         voidReason,
         voidedAt,
       })
 
+      const stockBatch = writeBatch(firestoreDb)
+      let hasRestores = false
       for (const prod of products) {
         if (!prod.trackStock) continue
         const addBack = restoreQty.get(prod.id) ?? 0
         if (addBack === 0) continue
-        const nextStock = prod.stock + addBack
-        batch.update(doc(firestoreDb, 'stores', uid, 'menu_products', prod.id), {
+        const nextStock = Math.max(0, Math.round(prod.stock + addBack))
+        stockBatch.update(doc(firestoreDb, 'stores', storeId, 'menu_products', prod.id), {
           stock: nextStock,
           available: nextStock > 0 ? true : prod.available,
           updatedAt: serverTimestamp(),
         })
+        hasRestores = true
       }
-
-      await batch.commit()
+      if (hasRestores) {
+        await stockBatch.commit().catch(() => {})
+      }
     },
-    [user, transactions, products]
+    [user, activeStoreId, transactions, products]
   )
 
   const updateKitchenStatus = useCallback(
     async (txId: string, kitchenStatus: KitchenStatus) => {
-      if (!user) return
-      await updateDoc(doc(firestoreDb, 'stores', user.uid, 'pesanan_orders', txId), {
+      if (!user || !activeStoreId) return
+      await updateDoc(doc(firestoreDb, 'stores', activeStoreId, 'pesanan_orders', txId), {
         kitchenStatus,
       })
     },
-    [user]
+    [user, activeStoreId]
   )
 
   const holdOrder = useCallback(
     async (order: Omit<HeldOrder, 'id' | 'heldAt'>) => {
-      if (!user) return null
+      if (!user || !activeStoreId) return null
       const holdId = `hold-${Date.now()}`
       const held: HeldOrder = {
         ...order,
+        label: String(order.label || '').slice(0, 120),
+        tableNumber: String(order.tableNumber || '').slice(0, 60),
+        customerName: String(order.customerName || '').slice(0, 100),
         id: holdId,
         heldAt: new Date().toISOString(),
       }
       await setDoc(
-        doc(firestoreDb, 'stores', user.uid, 'kasir_holds', holdId),
+        doc(firestoreDb, 'stores', activeStoreId, 'kasir_holds', holdId),
         stripUndefined({
           ...held,
           serverCreatedAt: serverTimestamp(),
@@ -984,15 +1407,15 @@ export function usePosStore(user: User | null) {
       )
       return held
     },
-    [user]
+    [user, activeStoreId]
   )
 
   const removeHeldOrder = useCallback(
     async (heldId: string) => {
-      if (!user) return
-      await deleteDoc(doc(firestoreDb, 'stores', user.uid, 'kasir_holds', heldId))
+      if (!user || !activeStoreId) return
+      await deleteDoc(doc(firestoreDb, 'stores', activeStoreId, 'kasir_holds', heldId))
     },
-    [user]
+    [user, activeStoreId]
   )
 
   const buildProductPayload = useCallback(
@@ -1002,12 +1425,15 @@ export function usePosStore(user: User | null) {
         sku: (product.sku ?? '').trim().slice(0, 40),
         name: (product.name ?? '').trim().slice(0, 120),
         categoryId: (product.categoryId ?? '').trim().slice(0, 64),
-        price: Math.max(0, Math.round(Number(product.price) || 0)),
-        cost: Math.max(0, Math.round(Number(product.cost) || 0)),
+        price: Math.min(100000000, Math.max(0, Math.round(Number(product.price) || 0))),
+        cost: Math.min(100000000, Math.max(0, Math.round(Number(product.cost) || 0))),
         available: Boolean(product.available),
         trackStock: Boolean(product.trackStock),
-        stock: Math.max(0, Math.round(Number(product.stock) || 0)),
-        lowStockThreshold: Math.max(0, Math.round(Number(product.lowStockThreshold) || 0)),
+        stock: Math.min(1000000, Math.max(0, Math.round(Number(product.stock) || 0))),
+        lowStockThreshold: Math.min(
+          1000000,
+          Math.max(0, Math.round(Number(product.lowStockThreshold) || 0))
+        ),
         accentColor: HEX_COLOR_RE.test(product.accentColor) ? product.accentColor : '#52524E',
         modifierGroupIds: Array.isArray(product.modifierGroupIds)
           ? product.modifierGroupIds.slice(0, 20)
@@ -1022,63 +1448,139 @@ export function usePosStore(user: User | null) {
 
   const upsertProduct = useCallback(
     async (product: Product) => {
-      if (!user) return
-      const ref = doc(firestoreDb, 'stores', user.uid, 'menu_products', product.id)
+      if (!user || !activeStoreId) return
+      const ref = doc(firestoreDb, 'stores', activeStoreId, 'menu_products', product.id)
       const hasCreatedAt = productCreatedAtRef.current.get(product.id) ?? false
       await setDoc(ref, buildProductPayload(product, hasCreatedAt), { merge: true })
     },
-    [user, buildProductPayload]
+    [user, activeStoreId, buildProductPayload]
+  )
+
+  const bulkImportCatalog = useCallback(
+    async (categoriesToCreate: Category[], productsToImport: Product[]) => {
+      if (!user || !activeStoreId) return
+      const storeId = activeStoreId
+      const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = []
+
+      let baseOrder = Math.max(
+        0,
+        ...categories.map((c) => (Number.isFinite(c.sortOrder) ? c.sortOrder : 0))
+      )
+      for (const cat of categoriesToCreate) {
+        baseOrder++
+        const safeAccent = HEX_COLOR_RE.test(cat.accent) ? cat.accent : '#52524E'
+        ops.push((batch) =>
+          batch.set(
+            doc(firestoreDb, 'stores', storeId, 'menu_categories', cat.id),
+            {
+              id: cat.id,
+              name: cat.name.trim().slice(0, 60),
+              accent: safeAccent,
+              sortOrder: Math.min(10000, Math.max(0, cat.sortOrder || baseOrder)),
+              createdAt: serverTimestamp(),
+            },
+            { merge: true }
+          )
+        )
+      }
+
+      for (const prod of productsToImport) {
+        const hasCreatedAt = productCreatedAtRef.current.get(prod.id) ?? false
+        ops.push((batch) =>
+          batch.set(
+            doc(firestoreDb, 'stores', storeId, 'menu_products', prod.id),
+            buildProductPayload(prod, hasCreatedAt),
+            { merge: true }
+          )
+        )
+      }
+
+      for (let i = 0; i < ops.length; i += 400) {
+        const batch = writeBatch(firestoreDb)
+        ops.slice(i, i + 400).forEach((applyOp) => applyOp(batch))
+        await batch.commit()
+      }
+    },
+    [user, activeStoreId, categories, buildProductPayload]
+  )
+
+  const bulkImportTransactions = useCallback(
+    async (transactionsToImport: Transaction[]) => {
+      if (!user || !activeStoreId) return
+      const storeId = activeStoreId
+      const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = []
+
+      for (const tx of transactionsToImport.slice(0, 300)) {
+        if (!Array.isArray(tx.items) || tx.items.length === 0) continue
+        ops.push((batch) =>
+          batch.set(
+            doc(firestoreDb, 'stores', storeId, 'pesanan_orders', tx.id),
+            stripUndefined({
+              ...tx,
+              serverCreatedAt: serverTimestamp(),
+            })
+          )
+        )
+      }
+
+      for (let i = 0; i < ops.length; i += 400) {
+        const batch = writeBatch(firestoreDb)
+        ops.slice(i, i + 400).forEach((applyOp) => applyOp(batch))
+        await batch.commit()
+      }
+    },
+    [user, activeStoreId]
   )
 
   const deleteProduct = useCallback(
     async (productId: string) => {
-      if (!user) return
-      await deleteDoc(doc(firestoreDb, 'stores', user.uid, 'menu_products', productId))
+      if (!user || !activeStoreId) return
+      await deleteDoc(doc(firestoreDb, 'stores', activeStoreId, 'menu_products', productId))
     },
-    [user]
+    [user, activeStoreId]
   )
 
   const toggleProductAvailability = useCallback(
     async (productId: string) => {
-      if (!user) return
+      if (!user || !activeStoreId) return
       const prod = products.find((p) => p.id === productId)
       if (!prod) return
-      await updateDoc(doc(firestoreDb, 'stores', user.uid, 'menu_products', productId), {
+      await updateDoc(doc(firestoreDb, 'stores', activeStoreId, 'menu_products', productId), {
         available: !prod.available,
         trackStock: prod.trackStock,
         stock: prod.stock,
         updatedAt: serverTimestamp(),
       })
     },
-    [user, products]
+    [user, activeStoreId, products]
   )
 
   const adjustProductStock = useCallback(
     async (productId: string, delta: number) => {
-      if (!user) return
+      if (!user || !activeStoreId) return
       const prod = products.find((p) => p.id === productId)
       if (!prod) return
-      const nextStock = Math.max(0, prod.stock + delta)
-      await updateDoc(doc(firestoreDb, 'stores', user.uid, 'menu_products', productId), {
+      const nextStock = Math.max(0, Math.round(prod.stock + delta))
+      await updateDoc(doc(firestoreDb, 'stores', activeStoreId, 'menu_products', productId), {
         trackStock: true,
         stock: nextStock,
         available: nextStock > 0,
         updatedAt: serverTimestamp(),
       })
     },
-    [user, products]
+    [user, activeStoreId, products]
   )
 
   const addCategory = useCallback(
     async (name: string, accent: string): Promise<Category | null> => {
-      if (!user) return null
+      if (!user || !activeStoreId) return null
       const trimmed = name.trim()
       if (!trimmed) return null
       const nextOrder =
         Math.max(0, ...categories.map((c) => (Number.isFinite(c.sortOrder) ? c.sortOrder : 0))) + 1
       const safeAccent = HEX_COLOR_RE.test(accent) ? accent : '#52524E'
       const catId = `cat-${Date.now()}`
-      await setDoc(doc(firestoreDb, 'stores', user.uid, 'menu_categories', catId), {
+      await setDoc(doc(firestoreDb, 'stores', activeStoreId, 'menu_categories', catId), {
         id: catId,
         name: trimmed.slice(0, 60),
         accent: safeAccent,
@@ -1087,12 +1589,13 @@ export function usePosStore(user: User | null) {
       })
       return { id: catId, name: trimmed, accent: safeAccent, sortOrder: nextOrder }
     },
-    [user, categories]
+    [user, activeStoreId, categories]
   )
 
   const updateCategory = useCallback(
     async (categoryId: string, name: string, accent: string) => {
-      if (!user) return
+      if (!user || !activeStoreId) return
+      const storeId = activeStoreId
       const trimmed = name.trim()
       if (!trimmed) return
       const safeAccent = HEX_COLOR_RE.test(accent) ? accent : '#52524E'
@@ -1100,7 +1603,7 @@ export function usePosStore(user: User | null) {
       const hasCreatedAt = categoryCreatedAtRef.current.get(categoryId) ?? false
       const batch = writeBatch(firestoreDb)
       batch.set(
-        doc(firestoreDb, 'stores', user.uid, 'menu_categories', categoryId),
+        doc(firestoreDb, 'stores', storeId, 'menu_categories', categoryId),
         stripUndefined({
           id: categoryId,
           name: trimmed.slice(0, 60),
@@ -1114,38 +1617,39 @@ export function usePosStore(user: User | null) {
         if (prod.categoryId !== categoryId) continue
         const prodHasCreatedAt = productCreatedAtRef.current.get(prod.id) ?? false
         batch.set(
-          doc(firestoreDb, 'stores', user.uid, 'menu_products', prod.id),
+          doc(firestoreDb, 'stores', storeId, 'menu_products', prod.id),
           buildProductPayload({ ...prod, accentColor: safeAccent }, prodHasCreatedAt),
           { merge: true }
         )
       }
       await batch.commit()
     },
-    [user, categories, products, buildProductPayload]
+    [user, activeStoreId, categories, products, buildProductPayload]
   )
 
   const deleteCategory = useCallback(
     async (categoryId: string) => {
-      if (!user) return
+      if (!user || !activeStoreId) return
+      const storeId = activeStoreId
       const batch = writeBatch(firestoreDb)
-      batch.delete(doc(firestoreDb, 'stores', user.uid, 'menu_categories', categoryId))
+      batch.delete(doc(firestoreDb, 'stores', storeId, 'menu_categories', categoryId))
       for (const prod of products) {
         if (prod.categoryId !== categoryId) continue
         const prodHasCreatedAt = productCreatedAtRef.current.get(prod.id) ?? false
         batch.set(
-          doc(firestoreDb, 'stores', user.uid, 'menu_products', prod.id),
+          doc(firestoreDb, 'stores', storeId, 'menu_products', prod.id),
           buildProductPayload({ ...prod, categoryId: '' }, prodHasCreatedAt),
           { merge: true }
         )
       }
       await batch.commit()
     },
-    [user, products, buildProductPayload]
+    [user, activeStoreId, products, buildProductPayload]
   )
 
   const upsertModifierGroup = useCallback(
     async (group: ModifierGroup) => {
-      if (!user) return
+      if (!user || !activeStoreId) return
       const cleanedOptions = group.options
         .filter((o) => o.label.trim())
         .slice(0, 30)
@@ -1157,7 +1661,7 @@ export function usePosStore(user: User | null) {
       if (!group.name.trim() || cleanedOptions.length === 0) {
         throw new Error('Nama varian dan minimal 1 pilihan harus diisi.')
       }
-      await setDoc(doc(firestoreDb, 'stores', user.uid, 'menu_modifiers', group.id), {
+      await setDoc(doc(firestoreDb, 'stores', activeStoreId, 'menu_modifiers', group.id), {
         id: group.id,
         name: group.name.trim().slice(0, 80),
         required: Boolean(group.required),
@@ -1165,26 +1669,47 @@ export function usePosStore(user: User | null) {
         options: cleanedOptions,
       })
     },
-    [user]
+    [user, activeStoreId]
   )
 
   const deleteModifierGroup = useCallback(
     async (groupId: string) => {
-      if (!user) return
-      await deleteDoc(doc(firestoreDb, 'stores', user.uid, 'menu_modifiers', groupId))
+      if (!user || !activeStoreId) return
+      await deleteDoc(doc(firestoreDb, 'stores', activeStoreId, 'menu_modifiers', groupId))
     },
-    [user]
+    [user, activeStoreId]
   )
 
-  // Persist Store, Tax, Table & QRIS Settings into separate subcollection stores/{uid}/pengaturan_toko
+  const syncStoreAccessName = useCallback(async (storeId: string, cleanedName: string) => {
+    try {
+      const staffSnap = await getDocs(collection(firestoreDb, 'stores', storeId, 'staff_members'))
+      const batch = writeBatch(firestoreDb)
+      let hasUpdates = false
+      for (const d of staffSnap.docs) {
+        const accessId = `${storeId}__${d.id}`
+        batch.update(doc(firestoreDb, 'store_access', accessId), {
+          storeName: cleanedName,
+          updatedAt: serverTimestamp(),
+        })
+        hasUpdates = true
+      }
+      if (hasUpdates) await batch.commit()
+    } catch {
+      // Non-critical name sync
+    }
+  }, [])
+
   const updateSettings = useCallback(
     async (partial: Partial<StoreSettings>) => {
-      if (!user) return
-      const uid = user.uid
+      if (!user || !activeStoreId) return
+      const storeId = activeStoreId
       const merged: StoreSettings = { ...settings, ...partial }
-      const normalized = normalizeStoreSettings(merged as unknown as Record<string, unknown>, DEFAULT_STORE_SETTINGS)
+      const normalized = normalizeStoreSettings(
+        merged as unknown as Record<string, unknown>,
+        DEFAULT_STORE_SETTINGS
+      )
 
-      const settingsRef = doc(firestoreDb, 'stores', uid, 'pengaturan_toko', 'default')
+      const settingsRef = doc(firestoreDb, 'stores', storeId, 'pengaturan_toko', 'default')
       let hasCreatedAt = settingsCreatedAtRef.current
       if (!hasCreatedAt) {
         try {
@@ -1227,23 +1752,37 @@ export function usePosStore(user: User | null) {
       await setDoc(settingsRef, payload, { merge: true })
       settingsCreatedAtRef.current = true
       setSettings(normalized)
-      saveLocalSettings(uid, normalized)
+      saveLocalSettings(storeId, normalized)
+
+      if (partial.storeName !== undefined) {
+        const cleanedStoreName = normalized.storeName.replace(/[<>\\{}]/g, '').trim()
+        if (cleanedStoreName.length >= 2 && cleanedStoreName.length <= 80) {
+          try {
+            await updateDoc(doc(firestoreDb, 'stores', storeId), {
+              namaToko: cleanedStoreName,
+              updatedAt: serverTimestamp(),
+            })
+            await syncStoreAccessName(storeId, cleanedStoreName)
+          } catch {
+            // Keep settings save resilient even if root store sync is restricted
+          }
+        }
+      }
 
       if (partial.cashierName !== undefined) {
         setActiveShift((prev) => {
           const nextShift = { ...prev, cashierName: normalized.cashierName }
-          saveLocalShift(uid, nextShift)
+          saveLocalShift(storeId, nextShift)
           return nextShift
         })
       }
     },
-    [user, settings]
+    [user, activeStoreId, settings, syncStoreAccessName]
   )
 
-  // Cash drawer shift movements stay purely in localStorage (no laporan_shifts in Firebase)
   const addCashMovement = useCallback(
     async (type: 'in' | 'out', amount: number, reason: string) => {
-      if (!user || amount <= 0) return
+      if (!user || !activeStoreId || amount <= 0) return
       const movement: CashMovement = {
         id: `mov-${Date.now()}`,
         type,
@@ -1257,28 +1796,27 @@ export function usePosStore(user: User | null) {
           ...prev,
           movements: [movement, ...prev.movements],
         }
-        saveLocalShift(user.uid, nextShift)
+        saveLocalShift(activeStoreId, nextShift)
         return nextShift
       })
     },
-    [user, settings.cashierName]
+    [user, activeStoreId, settings.cashierName]
   )
 
   const closeShiftAndReset = useCallback(
     async (actualDrawerCash?: number) => {
-      if (!user) return
-      const uid = user.uid
+      if (!user || !activeStoreId) return
+      const storeId = activeStoreId
 
       const [ordersSnap, holdsSnap] = await Promise.all([
-        getDocs(collection(firestoreDb, 'stores', uid, 'pesanan_orders')),
-        getDocs(collection(firestoreDb, 'stores', uid, 'kasir_holds')),
+        getDocs(collection(firestoreDb, 'stores', storeId, 'pesanan_orders')),
+        getDocs(collection(firestoreDb, 'stores', storeId, 'kasir_holds')),
       ])
 
       const shiftOrders = ordersSnap.docs
         .map((d) => normalizeTransaction(d.id, d.data() as Record<string, unknown>))
         .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
 
-      // Hanya tulis ke subcollection stores/{uid}/laporan_jualan jika sudah ada data pesanan di riwayat
       if (shiftOrders.length > 0) {
         const paidOrders = shiftOrders.filter((t) => t.status === 'paid')
         const now = new Date()
@@ -1400,10 +1938,9 @@ export function usePosStore(user: User | null) {
           serverCreatedAt: serverTimestamp(),
         })
 
-        await setDoc(doc(firestoreDb, 'stores', uid, 'laporan_jualan', reportId), reportPayload)
+        await setDoc(doc(firestoreDb, 'stores', storeId, 'laporan_jualan', reportId), reportPayload)
       }
 
-      // Reset pesanan aktif & pesanan ditahan kembali ke 0%, tanpa menghapus laporan_jualan atau menu
       const refs = [...ordersSnap.docs, ...holdsSnap.docs].map((d) => d.ref)
       for (let i = 0; i < refs.length; i += 450) {
         const batch = writeBatch(firestoreDb)
@@ -1411,18 +1948,222 @@ export function usePosStore(user: User | null) {
         await batch.commit()
       }
 
-      const fresh = resetLocalShift(uid, settings.cashierName)
+      const fresh = resetLocalShift(storeId, settings.cashierName)
       setActiveShift(fresh)
     },
-    [user, activeShift, settings.cashierName, settings.storeName, storeProfile]
+    [user, activeStoreId, activeShift, settings.cashierName, settings.storeName, storeProfile]
   )
 
   const deleteFinancialReport = useCallback(
     async (reportId: string) => {
-      if (!user) return
-      await deleteDoc(doc(firestoreDb, 'stores', user.uid, 'laporan_jualan', reportId))
+      if (!user || !activeStoreId) return
+      await deleteDoc(doc(firestoreDb, 'stores', activeStoreId, 'laporan_jualan', reportId))
     },
-    [user]
+    [user, activeStoreId]
+  )
+
+  // Multi-store creation, rename & deletion (Pemilik)
+  const createStore = useCallback(
+    async (namaToko: string): Promise<string> => {
+      if (!user) throw new Error('Pengguna belum login.')
+      const cleaned = namaToko.replace(/[<>\\{}]/g, '').trim()
+      if (cleaned.length < 2 || cleaned.length > 80) {
+        throw new Error('Nama toko wajib diisi antara 2 sampai 80 karakter.')
+      }
+      const newStoreId = `store-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+      const safeEmail = (user.email ?? '').trim().toLowerCase()
+      await setDoc(doc(firestoreDb, 'stores', newStoreId), {
+        ownerUid: user.uid,
+        namaToko: cleaned,
+        email: safeEmail,
+        passwordPolicyVerified: true,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+      switchStore(newStoreId)
+      return newStoreId
+    },
+    [user, switchStore]
+  )
+
+  const renameStore = useCallback(
+    async (storeId: string, namaToko: string) => {
+      if (!user) return
+      const cleaned = namaToko.replace(/[<>\\{}]/g, '').trim()
+      if (cleaned.length < 2 || cleaned.length > 80) {
+        throw new Error('Nama toko wajib diisi antara 2 sampai 80 karakter.')
+      }
+      await updateDoc(doc(firestoreDb, 'stores', storeId), {
+        namaToko: cleaned,
+        updatedAt: serverTimestamp(),
+      })
+
+      try {
+        await updateDoc(doc(firestoreDb, 'stores', storeId, 'pengaturan_toko', 'default'), {
+          storeName: cleaned,
+          updatedAt: serverTimestamp(),
+        })
+      } catch {
+        // Branch store may not have explicit pengaturan_toko doc yet
+      }
+
+      await syncStoreAccessName(storeId, cleaned)
+    },
+    [user, syncStoreAccessName]
+  )
+
+  const deleteBranchStore = useCallback(
+    async (storeId: string) => {
+      if (!user) return
+      if (storeId === user.uid) {
+        throw new Error('Toko utama akun tidak dapat dihapus.')
+      }
+      const subcollections = [
+        'menu_categories',
+        'menu_modifiers',
+        'menu_products',
+        'kasir_holds',
+        'pesanan_orders',
+        'laporan_jualan',
+        'pengaturan_toko',
+        'staff_members',
+      ]
+      const snaps = await Promise.all([
+        ...subcollections.map((sub) => getDocs(collection(firestoreDb, 'stores', storeId, sub))),
+        getDocs(query(collection(firestoreDb, 'store_access'), where('storeId', '==', storeId))),
+      ])
+      const refs = snaps.flatMap((s) => s.docs.map((d) => d.ref))
+      for (let i = 0; i < refs.length; i += 450) {
+        const batch = writeBatch(firestoreDb)
+        refs.slice(i, i + 450).forEach((ref) => batch.delete(ref))
+        await batch.commit()
+      }
+      await deleteDoc(doc(firestoreDb, 'stores', storeId))
+      if (activeStoreId === storeId) {
+        switchStore(user.uid)
+      }
+    },
+    [user, activeStoreId, switchStore]
+  )
+
+  // RBAC Team Access Management (Pemilik & Karyawan)
+  const upsertStaffMember = useCallback(
+    async (params: {
+      email: string
+      displayName: string
+      role: StoreRole
+      permissions: StorePermissions
+      active: boolean
+      password?: string
+    }) => {
+      if (!user || !activeStoreId) throw new Error('Toko aktif tidak ditemukan.')
+      const storeId = activeStoreId
+      const cleanEmail = params.email.trim().toLowerCase()
+      const cleanName = params.displayName.trim().slice(0, 80)
+
+      if (!EMAIL_RE.test(cleanEmail)) {
+        throw new Error('Format email karyawan/pemilik tidak valid.')
+      }
+      if (!cleanName) {
+        throw new Error('Nama anggota wajib diisi.')
+      }
+      if (user.email && cleanEmail === user.email.trim().toLowerCase() && isOriginalOwner) {
+        throw new Error('Anda adalah Pemilik utama toko ini.')
+      }
+
+      if (params.password && params.password.length > 0) {
+        const pw = params.password
+        const validPw =
+          pw.length >= 8 && /[A-Z]/.test(pw) && /[a-z]/.test(pw) && /[0-9]/.test(pw)
+        if (!validPw) {
+          throw new Error(
+            'Kata sandi minimal 8 karakter dan mengandung huruf besar, huruf kecil, serta angka.'
+          )
+        }
+        try {
+          await createStaffAuthAccount(cleanEmail, pw, cleanName)
+        } catch (err) {
+          const code =
+            typeof err === 'object' && err !== null && 'code' in err
+              ? String((err as { code?: string }).code)
+              : ''
+          if (code === 'auth/email-already-in-use') {
+            throw new Error(
+              'Email tersebut sudah terdaftar. Kosongkan kolom kata sandi untuk langsung menautkan akun ke toko ini.'
+            )
+          }
+          throw err instanceof Error ? err : new Error('Gagal membuat akun login staf.')
+        }
+      }
+
+      const normalizedPerms = normalizePermissions(params.role, params.permissions)
+      const staffRef = doc(firestoreDb, 'stores', storeId, 'staff_members', cleanEmail)
+      const accessId = `${storeId}__${cleanEmail}`
+      const accessRef = doc(firestoreDb, 'store_access', accessId)
+
+      const existingStaffSnap = await getDoc(staffRef).catch(() => null)
+      const existingAccessSnap = await getDoc(accessRef).catch(() => null)
+
+      const storeOwnerUid = activeStore?.ownerUid || storeProfile?.ownerUid || user.uid
+      const storeDisplayName = (activeStore?.namaToko || storeProfile?.namaToko || settings.storeName || 'Toko')
+        .trim()
+        .slice(0, 100)
+
+      const batch = writeBatch(firestoreDb)
+      batch.set(
+        staffRef,
+        {
+          id: cleanEmail,
+          storeId,
+          ownerUid: storeOwnerUid,
+          email: cleanEmail,
+          displayName: cleanName,
+          role: params.role,
+          permissions: normalizedPerms,
+          active: Boolean(params.active),
+          ...(existingStaffSnap?.exists() && existingStaffSnap.data()?.createdAt
+            ? {}
+            : { createdAt: serverTimestamp() }),
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      )
+      batch.set(
+        accessRef,
+        {
+          id: accessId,
+          storeId,
+          storeName: storeDisplayName,
+          ownerUid: storeOwnerUid,
+          email: cleanEmail,
+          displayName: cleanName,
+          role: params.role,
+          permissions: normalizedPerms,
+          active: Boolean(params.active),
+          ...(existingAccessSnap?.exists() && existingAccessSnap.data()?.createdAt
+            ? {}
+            : { createdAt: serverTimestamp() }),
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      )
+      await batch.commit()
+    },
+    [user, activeStoreId, isOriginalOwner, activeStore, storeProfile, settings.storeName]
+  )
+
+  const deleteStaffMember = useCallback(
+    async (emailLower: string) => {
+      if (!user || !activeStoreId) return
+      const storeId = activeStoreId
+      const cleanEmail = emailLower.trim().toLowerCase()
+      const accessId = `${storeId}__${cleanEmail}`
+      const batch = writeBatch(firestoreDb)
+      batch.delete(doc(firestoreDb, 'stores', storeId, 'staff_members', cleanEmail))
+      batch.delete(doc(firestoreDb, 'store_access', accessId))
+      await batch.commit()
+    },
+    [user, activeStoreId]
   )
 
   return {
@@ -1430,12 +2171,28 @@ export function usePosStore(user: User | null) {
     ownerName,
     loading,
     firestoreError,
+    accessDeniedReason,
+    storesList,
+    activeStoreId,
+    activeStore,
+    currentRole,
+    currentPermissions,
+    isOriginalOwner,
+    staffMembers,
+    switchStore,
+    createStore,
+    renameStore,
+    deleteBranchStore,
+    upsertStaffMember,
+    deleteStaffMember,
     completeSale,
     voidTransaction,
     updateKitchenStatus,
     holdOrder,
     removeHeldOrder,
     upsertProduct,
+    bulkImportCatalog,
+    bulkImportTransactions,
     deleteProduct,
     toggleProductAvailability,
     adjustProductStock,

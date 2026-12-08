@@ -5,6 +5,7 @@ interface TactileCheckboxProps {
   onChange: (checked: boolean) => void
   label?: string
   description?: string
+  disabled?: boolean
   className?: string
 }
 
@@ -13,6 +14,7 @@ export function TactileCheckbox({
   onChange,
   label,
   description,
+  disabled = false,
   className = '',
 }: TactileCheckboxProps) {
   return (
@@ -20,8 +22,13 @@ export function TactileCheckbox({
       type="button"
       role="checkbox"
       aria-checked={checked}
-      onClick={() => onChange(!checked)}
-      className={`inline-flex items-center gap-2.5 text-left cursor-pointer select-none group ${className}`}
+      disabled={disabled}
+      onClick={() => {
+        if (!disabled) onChange(!checked)
+      }}
+      className={`inline-flex items-center gap-2.5 text-left select-none group ${
+        disabled ? 'cursor-not-allowed opacity-70' : 'cursor-pointer'
+      } ${className}`}
     >
       <span
         className={`w-[18px] h-[18px] rounded-[5px] border flex items-center justify-center shrink-0 transition-all ${

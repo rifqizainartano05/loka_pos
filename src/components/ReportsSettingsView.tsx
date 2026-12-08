@@ -1,6 +1,6 @@
-import { useMemo, useState } from 'react'
-import { Download, Info } from 'lucide-react'
-import type { PosDatabase } from '../types'
+import { useMemo, useRef, useState } from 'react'
+import { Download, Info, Upload, X } from 'lucide-react'
+import type { PosDatabase, Transaction } from '../types'
 import {
   exportTransactionsToCsv,
   formatDateTime,
@@ -8,13 +8,67 @@ import {
   isSameLocalDay,
   paymentMethodLabel,
 } from '../utils/format'
+import { exportSalesJson, parseSalesImportFile } from '../utils/catalogCsv'
 
 interface ReportsSettingsViewProps {
   db: PosDatabase
+  storeName?: string
+  onImportTransactions?: (transactions: Transaction[]) => Promise<void>
 }
 
-export function ReportsSettingsView({ db }: ReportsSettingsViewProps) {
+export function ReportsSettingsView({
+  db,
+  storeName,
+  onImportTransactions,
+}: ReportsSettingsViewProps) {
   const [period, setPeriod] = useState<'today' | 'all'>('today')
+  const importFileRef = useRef<HTMLInputElement>(null)
+  const [importingSales, setImportingSales] = useState(false)
+  const [importFeedback, setImportFeedback] = useState<{
+    type: 'success' | 'error'
+    message: string
+  } | null>(null)
+
+  const handleImportSalesFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    e.target.value = ''
+    if (!file || !onImportTransactions) return
+
+    setImportingSales(true)
+    setImportFeedback(null)
+    try {
+      const rawText = await file.text()
+      const parsed = parseSalesImportFile(
+        rawText,
+        file.name,
+        db.transactions,
+        db.settings
+      )
+      if (parsed.transactionsToImport.length === 0) {
+        setImportFeedback({
+          type: 'error',
+          message:
+            'Tidak ada transaksi penjualan baru yang valid di file tersebut (atau nomor invoice sudah ada).',
+        })
+        return
+      }
+      await onImportTransactions(parsed.transactionsToImport)
+      const skipNote =
+        parsed.skippedRows > 0 ? ` (${parsed.skippedRows} baris dilewati/duplikat)` : ''
+      setImportFeedback({
+        type: 'success',
+        message: `Berhasil mengimpor ${parsed.transactionsToImport.length} data transaksi penjualan${skipNote}.`,
+      })
+    } catch (err) {
+      setImportFeedback({
+        type: 'error',
+        message:
+          err instanceof Error ? err.message : 'Gagal mengimpor data penjualan.',
+      })
+    } finally {
+      setImportingSales(false)
+    }
+  }
 
   const scopedOrders = useMemo(() => {
     const today = new Date()
@@ -173,16 +227,66 @@ export function ReportsSettingsView({ db }: ReportsSettingsViewProps) {
             </button>
           </div>
 
+          <input
+            ref={importFileRef}
+            type="file"
+            accept=".csv,.json,text/csv,application/json"
+            onChange={handleImportSalesFile}
+            className="hidden"
+          />
+
           <button
             type="button"
             onClick={() => exportTransactionsToCsv(scopedOrders)}
-            className="px-3.5 py-2 rounded-[9px] border border-[#E4E4E0] bg-white hover:border-[#111111] text-[12.5px] font-semibold text-[#111111] flex items-center gap-1.5 cursor-pointer transition-colors"
+            disabled={scopedOrders.length === 0}
+            className="px-3.5 py-2 rounded-[9px] border border-[#E4E4E0] bg-white hover:border-[#111111] disabled:opacity-45 disabled:cursor-not-allowed text-[12.5px] font-semibold text-[#111111] flex items-center gap-1.5 cursor-pointer transition-colors"
           >
             <Download className="w-3.5 h-3.5" />
-            Export CSV
+            Ekspor CSV
           </button>
+          <button
+            type="button"
+            onClick={() => exportSalesJson(scopedOrders, storeName)}
+            disabled={scopedOrders.length === 0}
+            className="px-3.5 py-2 rounded-[9px] border border-[#E4E4E0] bg-white hover:border-[#111111] disabled:opacity-45 disabled:cursor-not-allowed text-[12.5px] font-semibold text-[#111111] flex items-center gap-1.5 cursor-pointer transition-colors"
+          >
+            <Download className="w-3.5 h-3.5" />
+            Ekspor JSON
+          </button>
+          {onImportTransactions && (
+            <button
+              type="button"
+              disabled={importingSales}
+              onClick={() => importFileRef.current?.click()}
+              className="px-3.5 py-2 rounded-[9px] border border-[#0F7B47]/35 bg-[#ECFDF3] hover:bg-[#DDFBE9] disabled:opacity-50 text-[12.5px] font-bold text-[#0F7B47] flex items-center gap-1.5 cursor-pointer transition-colors"
+              title="Impor otomatis data penjualan dari CSV atau JSON tanpa ketik manual"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              {importingSales ? 'Mengimpor...' : 'Impor Penjualan'}
+            </button>
+          )}
         </div>
       </div>
+
+      {importFeedback && (
+        <div
+          className={`px-4 py-3 rounded-[11px] border text-[12.5px] font-semibold flex items-center justify-between gap-3 ${
+            importFeedback.type === 'success'
+              ? 'bg-[#ECFDF3] border-[#A7F3D0] text-[#0F7B47]'
+              : 'bg-[#FEF2F2] border-[#FECACA] text-[#DC2626]'
+          }`}
+        >
+          <span>{importFeedback.message}</span>
+          <button
+            type="button"
+            onClick={() => setImportFeedback(null)}
+            className="p-1 rounded-md hover:bg-black/5 cursor-pointer shrink-0"
+            aria-label="Tutup pemberitahuan impor"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* Sync status banner explaining manual Tutup Shift archiving */}
       <div

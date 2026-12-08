@@ -1,5 +1,5 @@
-import { initializeApp } from 'firebase/app'
-import { getAuth } from 'firebase/auth'
+import { deleteApp, initializeApp } from 'firebase/app'
+import { createUserWithEmailAndPassword, getAuth, signOut, updateProfile } from 'firebase/auth'
 import {
   getFirestore,
   initializeFirestore,
@@ -47,4 +47,27 @@ export function getPendingOwnerName(): string {
 
 export function clearPendingOwnerName() {
   pendingOwnerName = ''
+}
+
+/**
+ * Creates a Firebase Auth account for a staff member using an isolated temporary Firebase App
+ * instance so the currently signed-in store owner stays logged in.
+ */
+export async function createStaffAuthAccount(
+  email: string,
+  password: string,
+  displayName: string
+): Promise<void> {
+  const tempAppName = `loka-staff-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+  const tempApp = initializeApp(firebaseConfig, tempAppName)
+  const tempAuth = getAuth(tempApp)
+  try {
+    const cred = await createUserWithEmailAndPassword(tempAuth, email.trim().toLowerCase(), password)
+    if (displayName.trim()) {
+      await updateProfile(cred.user, { displayName: displayName.trim().slice(0, 80) })
+    }
+    await signOut(tempAuth)
+  } finally {
+    await deleteApp(tempApp).catch(() => {})
+  }
 }

@@ -130,26 +130,38 @@ export function calculateCartTotals(
   discount: DiscountConfig | null,
   settings: StoreSettings
 ): CartTotals {
-  const subtotal = items.reduce((sum, item) => sum + item.unitPrice * item.quantity, 0)
-  const totalItems = items.reduce((sum, item) => sum + item.quantity, 0)
+  const subtotal = Math.max(
+    0,
+    Math.round(
+      items.reduce(
+        (sum, item) => sum + (Number(item.unitPrice) || 0) * (Number(item.quantity) || 0),
+        0
+      )
+    )
+  )
+  const totalItems = items.reduce((sum, item) => sum + Math.max(0, Number(item.quantity) || 0), 0)
 
   let discountAmount = 0
   if (discount && subtotal > 0) {
     if (discount.type === 'percent') {
-      const pct = Math.min(100, Math.max(0, discount.value))
+      const pct = Math.min(100, Math.max(0, Number(discount.value) || 0))
       discountAmount = Math.round((subtotal * pct) / 100)
     } else {
-      discountAmount = Math.min(subtotal, Math.max(0, Math.round(discount.value)))
+      discountAmount = Math.min(subtotal, Math.max(0, Math.round(Number(discount.value) || 0)))
     }
   }
 
   const afterDiscount = Math.max(0, subtotal - discountAmount)
-  const serviceChargeRate = settings.serviceChargeEnabled ? settings.serviceChargeRate : 0
+  const serviceChargeRate = settings.serviceChargeEnabled
+    ? Math.min(100, Math.max(0, Number(settings.serviceChargeRate) || 0))
+    : 0
   const serviceChargeAmount = Math.round((afterDiscount * serviceChargeRate) / 100)
   const taxableBase = afterDiscount + serviceChargeAmount
-  const taxRate = settings.taxEnabled ? settings.taxRate : 0
+  const taxRate = settings.taxEnabled
+    ? Math.min(100, Math.max(0, Number(settings.taxRate) || 0))
+    : 0
   const taxAmount = Math.round((taxableBase * taxRate) / 100)
-  const total = taxableBase + taxAmount
+  const total = Math.max(0, taxableBase + taxAmount)
 
   return {
     subtotal,

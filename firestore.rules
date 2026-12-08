@@ -7,15 +7,16 @@ service cloud.firestore {
     // Assumed Data Model
     // ===============================================================
     //
-    // This security rules file assumes a strictly tenant-isolated POS data tree
-    // rooted at /stores/{userId}, where userId equals request.auth.uid.
+    // Multi-store POS data tree rooted at /stores/{storeId} with Role-Based Access
+    // Control (Pemilik & Karyawan) via /stores/{storeId}/staff_members/{memberKey}
+    // and top-level lookup /store_access/{accessId}.
     //
     // Collection: stores
-    // Document ID: {userId} (must match request.auth.uid)
+    // Document ID: {storeId} (4..80 chars; primary store == ownerUid, branch stores e.g. store-...)
     // Fields:
-    //   - ownerUid: string (required, immutable, must equal userId / request.auth.uid)
+    //   - ownerUid: string (required, immutable, 4..128 chars, == request.auth.uid on create)
     //   - namaToko: string (required, 2..80 chars, no < > \ { }, non-blank)
-    //   - email: string (required, valid email <= 254 chars; matches auth token email if present)
+    //   - email: string (required, valid email <= 254 chars; matches owner auth token email on owner create/update)
     //   - passwordPolicyVerified: bool (required, must equal true)
     //   - createdAt: timestamp (required, immutable, == request.time on create)
     //   - updatedAt: timestamp (required, == request.time on create and update)
@@ -24,12 +25,41 @@ service cloud.firestore {
     //   - ownerName: string (optional legacy migration field on update only if already present, 0..120 chars)
     //   - namaPemilik: string (optional legacy migration field on update only if already present, 0..120 chars)
     //
-    // Obsolete Legacy Cleanup-Only Subcollections (no create/update allowed; owner read/delete only):
-    //   - stores/{userId}/daftar_akun/{docId}
-    //   - stores/{userId}/laporan_settings/{docId}
-    //   - stores/{userId}/laporan_shifts/{shiftId}
+    // Collection: store_access
+    // Document ID: {accessId} (6..340 chars)
+    // Fields:
+    //   - id: string (required, immutable, == accessId, 6..340 chars)
+    //   - storeId: string (required, immutable, 4..80 chars)
+    //   - storeName: string (required, 1..100 chars)
+    //   - ownerUid: string (required, immutable, 4..128 chars, matches stores/{storeId}.ownerUid)
+    //   - email: string (required, immutable, valid email <= 254 chars)
+    //   - displayName: string (required, 1..80 chars)
+    //   - role: string (required, 'pemilik' | 'karyawan')
+    //   - permissions: map<StorePermissions> (required, 7 bool keys: pos, orders, voidOrder, catalog, reports, settings, shiftDrawer)
+    //   - active: bool (required)
+    //   - createdAt: timestamp (optional, immutable when present, == request.time on create if provided)
+    //   - updatedAt: timestamp (required, == request.time on create and update)
     //
-    // Subcollection: stores/{userId}/menu_categories
+    // Subcollection: stores/{storeId}/staff_members
+    // Document ID: {memberKey} (lowercased email, 3..254 chars)
+    // Fields:
+    //   - id: string (required, immutable, == memberKey, 3..254 chars)
+    //   - storeId: string (required, immutable, == storeId, 4..80 chars)
+    //   - ownerUid: string (required, immutable, 4..128 chars, matches stores/{storeId}.ownerUid)
+    //   - email: string (required, valid email <= 254 chars, email.lower() == memberKey)
+    //   - displayName: string (required, 1..80 chars)
+    //   - role: string (required, 'pemilik' | 'karyawan')
+    //   - permissions: map<StorePermissions> (required, 7 bool keys)
+    //   - active: bool (required)
+    //   - createdAt: timestamp (optional, immutable when present, == request.time on create if provided)
+    //   - updatedAt: timestamp (required, == request.time on create and update)
+    //
+    // Obsolete Legacy Cleanup-Only Subcollections (no create/update allowed; owner read/delete only):
+    //   - stores/{storeId}/daftar_akun/{docId}
+    //   - stores/{storeId}/laporan_settings/{docId}
+    //   - stores/{storeId}/laporan_shifts/{shiftId}
+    //
+    // Subcollection: stores/{storeId}/menu_categories
     // Document ID: {categoryId}
     // Fields:
     //   - id: string (required, immutable when present, == categoryId, 1..64 chars)
@@ -38,7 +68,7 @@ service cloud.firestore {
     //   - sortOrder: number (required, 0..10000)
     //   - createdAt: timestamp (required on create == request.time, immutable on update if already present; optional/backfillable as request.time on update for legacy/manual docs)
     //
-    // Subcollection: stores/{userId}/menu_modifiers
+    // Subcollection: stores/{storeId}/menu_modifiers
     // Document ID: {groupId}
     // Fields:
     //   - id: string (required, immutable when present, == groupId, 1..64 chars)
@@ -47,7 +77,7 @@ service cloud.firestore {
     //   - multiSelect: bool (required)
     //   - options: list<ModifierOption> (required, 1..30 items; options[0] and tail validated)
     //
-    // Subcollection: stores/{userId}/menu_products
+    // Subcollection: stores/{storeId}/menu_products
     // Document ID: {productId}
     // Fields:
     //   - id: string (required, immutable when present, == productId, 1..64 chars)
@@ -67,7 +97,7 @@ service cloud.firestore {
     //   - createdAt: timestamp (required on create == request.time, immutable on update if already present; optional/backfillable as request.time on update for legacy/manual docs)
     //   - updatedAt: timestamp (required, == request.time on create and update)
     //
-    // Subcollection: stores/{userId}/kasir_holds
+    // Subcollection: stores/{storeId}/kasir_holds
     // Document ID: {holdId}
     // Fields:
     //   - id: string (required, immutable, == holdId, 1..64 chars)
@@ -75,12 +105,12 @@ service cloud.firestore {
     //   - orderType: string (required, 'dine_in' | 'takeaway' | 'delivery')
     //   - tableNumber: string (required, 0..60 chars)
     //   - customerName: string (required, 0..100 chars)
-    //   - items: list<CartItem> (required, 1..200 items; items[0] deeply validated, tail checked map)
+    //   - items: list<CartItem> (required, 1..200 items; items[0] deeply validated, tail checked)
     //   - discount: map<DiscountConfig> | null (required)
     //   - heldAt: string (required, ISO 8601 date string, max 40 chars)
     //   - serverCreatedAt: timestamp (required, immutable, == request.time on create)
     //
-    // Subcollection: stores/{userId}/pesanan_orders
+    // Subcollection: stores/{storeId}/pesanan_orders
     // Document ID: {orderId}
     // Fields:
     //   - id: string (required, immutable, == orderId, 1..64 chars)
@@ -92,7 +122,7 @@ service cloud.firestore {
     //   - customerName: string (required, immutable, 0..100 chars)
     //   - cashierName: string (required, immutable, 0..100 chars)
     //   - shiftId: string (required, immutable, 0..64 chars)
-    //   - items: list<CartItem> (required, immutable, 1..200 items; items[0] deeply validated, tail checked map)
+    //   - items: list<CartItem> (required, immutable, 1..200 items; items[0] deeply validated, tail checked)
     //   - subtotal: number (required, immutable, >= 0)
     //   - discountAmount: number (required, immutable, 0..subtotal)
     //   - discountLabel: string (optional, immutable, 0..100 chars)
@@ -107,7 +137,7 @@ service cloud.firestore {
     //   - voidReason: string (optional on create if paid, required on void, 1..500 chars)
     //   - voidedAt: string (optional on create if paid, required on void, ISO 8601 max 40 chars)
     //
-    // Subcollection: stores/{userId}/laporan_jualan
+    // Subcollection: stores/{storeId}/laporan_jualan
     // Document ID: {reportId} (Consolidated Shift Closing FinancialReport — immutable once created)
     // Fields:
     //   - id: string (required, == reportId, 1..64 chars)
@@ -137,10 +167,10 @@ service cloud.firestore {
     //   - cashOut: number (required, 0..1000000000)
     //   - expectedDrawerCash: number (required, -1000000000..10000000000)
     //   - actualDrawerCash: number (required, 0..10000000000)
-    //   - topItems: list<FinancialReportTopItem> (required, 0..50 items; [0] and tail validated as {name, qty, revenue})
-    //   - invoices: list<FinancialReportInvoice> (required, 1..500 items; [0] and tail validated as {invoiceNumber, createdAt, paymentMethod, total, status})
+    //   - topItems: list<FinancialReportTopItem> (required, 0..50 items; [0] and tail validated)
+    //   - invoices: list<FinancialReportInvoice> (required, 1..500 items; [0] and tail validated)
     //
-    // Subcollection: stores/{userId}/pengaturan_toko
+    // Subcollection: stores/{storeId}/pengaturan_toko
     // Document ID: {settingId}
     // Fields:
     //   - id: string (required, immutable when present, == settingId, 1..64 chars)
@@ -170,15 +200,122 @@ service cloud.firestore {
       return request.auth != null;
     }
 
-    function isOwner(userId) {
-      return isAuthenticated() && request.auth.uid == userId;
+    function hasEmailClaim() {
+      return isAuthenticated() &&
+        'email' in request.auth.token &&
+        request.auth.token.email is string &&
+        request.auth.token.email.size() >= 3 &&
+        !request.auth.token.email.matches('.*/.*');
     }
 
-    function ownerUidUnchanged(userId) {
-      let req = request.resource.data;
-      return 'ownerUid' in req &&
-        req.ownerUid == userId &&
-        req.ownerUid == request.auth.uid;
+    function staffEmailKey() {
+      return request.auth.token.email.lower();
+    }
+
+    function isStoreOwner(storeId) {
+      return isAuthenticated() && (
+        (
+          exists(/databases/$(database)/documents/stores/$(storeId)) &&
+          get(/databases/$(database)/documents/stores/$(storeId)).data.ownerUid == request.auth.uid
+        ) ||
+        (
+          !exists(/databases/$(database)/documents/stores/$(storeId)) &&
+          request.auth.uid == storeId
+        )
+      );
+    }
+
+    function isStoreOwnerAfter(storeId) {
+      return isAuthenticated() &&
+        existsAfter(/databases/$(database)/documents/stores/$(storeId)) &&
+        getAfter(/databases/$(database)/documents/stores/$(storeId)).data.ownerUid == request.auth.uid;
+    }
+
+    function getStaffMember(storeId) {
+      return get(/databases/$(database)/documents/stores/$(storeId)/staff_members/$(staffEmailKey()));
+    }
+
+    function isActiveStaff(storeId) {
+      return hasEmailClaim() &&
+        exists(/databases/$(database)/documents/stores/$(storeId)/staff_members/$(staffEmailKey())) &&
+        getStaffMember(storeId).data.active == true;
+    }
+
+    function hasStaffDataPermission(staffData, perm) {
+      let s = staffData;
+      return s.active == true && (
+        s.role == 'pemilik' ||
+        (
+          s.permissions is map &&
+          perm in s.permissions &&
+          s.permissions[perm] == true
+        )
+      );
+    }
+
+    function hasStaffDataAnyPermission(staffData, perms) {
+      let s = staffData;
+      return s.active == true && (
+        s.role == 'pemilik' ||
+        (
+          s.permissions is map &&
+          (
+            ('pos' in perms && 'pos' in s.permissions && s.permissions.pos == true) ||
+            ('orders' in perms && 'orders' in s.permissions && s.permissions.orders == true) ||
+            ('voidOrder' in perms && 'voidOrder' in s.permissions && s.permissions.voidOrder == true) ||
+            ('catalog' in perms && 'catalog' in s.permissions && s.permissions.catalog == true) ||
+            ('reports' in perms && 'reports' in s.permissions && s.permissions.reports == true) ||
+            ('settings' in perms && 'settings' in s.permissions && s.permissions.settings == true) ||
+            ('shiftDrawer' in perms && 'shiftDrawer' in s.permissions && s.permissions.shiftDrawer == true)
+          )
+        )
+      );
+    }
+
+    function hasStaffPermission(storeId, perm) {
+      return isStoreOwner(storeId) || (
+        hasEmailClaim() &&
+        exists(/databases/$(database)/documents/stores/$(storeId)/staff_members/$(staffEmailKey())) &&
+        hasStaffDataPermission(getStaffMember(storeId).data, perm)
+      );
+    }
+
+    function hasAnyStaffPermission(storeId, perms) {
+      return isStoreOwner(storeId) || (
+        hasEmailClaim() &&
+        exists(/databases/$(database)/documents/stores/$(storeId)/staff_members/$(staffEmailKey())) &&
+        hasStaffDataAnyPermission(getStaffMember(storeId).data, perms)
+      );
+    }
+
+    function isPemilikStaffData(staffData) {
+      let s = staffData;
+      return s.active == true && s.role == 'pemilik';
+    }
+
+    function isPemilikStaff(storeId) {
+      return hasEmailClaim() &&
+        exists(/databases/$(database)/documents/stores/$(storeId)/staff_members/$(staffEmailKey())) &&
+        isPemilikStaffData(getStaffMember(storeId).data);
+    }
+
+    function isStoreOwnerOrPemilik(storeId) {
+      return hasStaffPermission(storeId, 'settings');
+    }
+
+    function storeOwnerUidMatches(storeId, expectedOwnerUid) {
+      return (
+        exists(/databases/$(database)/documents/stores/$(storeId)) &&
+        get(/databases/$(database)/documents/stores/$(storeId)).data.ownerUid == expectedOwnerUid
+      ) || (
+        existsAfter(/databases/$(database)/documents/stores/$(storeId)) &&
+        getAfter(/databases/$(database)/documents/stores/$(storeId)).data.ownerUid == expectedOwnerUid
+      ) || (
+        !exists(/databases/$(database)/documents/stores/$(storeId)) &&
+        !existsAfter(/databases/$(database)/documents/stores/$(storeId)) &&
+        storeId == request.auth.uid &&
+        expectedOwnerUid == request.auth.uid
+      );
     }
 
     function ownerUidNotModified() {
@@ -291,6 +428,19 @@ service cloud.firestore {
     // Domain Validators (Nested Structures)
     // ===============================================================
 
+    function isValidPermissionsMap(p) {
+      return p is map &&
+        p.keys().hasAll(['pos', 'orders', 'voidOrder', 'catalog', 'reports', 'settings', 'shiftDrawer']) &&
+        p.keys().hasOnly(['pos', 'orders', 'voidOrder', 'catalog', 'reports', 'settings', 'shiftDrawer']) &&
+        p.pos is bool &&
+        p.orders is bool &&
+        p.voidOrder is bool &&
+        p.catalog is bool &&
+        p.reports is bool &&
+        p.settings is bool &&
+        p.shiftDrawer is bool;
+    }
+
     function isValidModifierOption(opt) {
       let o = opt;
       return o is map &&
@@ -371,7 +521,7 @@ service cloud.firestore {
         (!('referenceCode' in p) || (p.referenceCode is string && p.referenceCode.size() <= 100)) &&
         (
           p.method != 'cash' ||
-          ('cashTendered' in p && 'changeAmount' in p && p.cashTendered >= orderTotal)
+          ('cashTendered' in p && 'changeAmount' in p && p.cashTendered >= orderTotal - 0.01)
         ) &&
         (
           p.method != 'split' ||
@@ -412,7 +562,7 @@ service cloud.firestore {
     // Domain Validators (Collections)
     // ===============================================================
 
-    function isValidStore(data, userId) {
+    function isValidStore(data) {
       let d = data;
       return d.keys().hasAll([
           'ownerUid', 'namaToko', 'email', 'passwordPolicyVerified', 'createdAt', 'updatedAt'
@@ -421,11 +571,9 @@ service cloud.firestore {
           'ownerUid', 'namaToko', 'email', 'passwordPolicyVerified', 'createdAt', 'updatedAt',
           'displayName', 'phoneNumber', 'ownerName', 'namaPemilik'
         ]) &&
-        d.ownerUid is string &&
-        d.ownerUid == userId &&
-        d.ownerUid == request.auth.uid &&
+        isValidString(d.ownerUid, 4, 128) &&
         isValidStoreName(d.namaToko) &&
-        isValidStoreEmail(d.email) &&
+        isValidEmail(d.email) &&
         d.passwordPolicyVerified is bool &&
         d.passwordPolicyVerified == true &&
         (!('displayName' in d) || isValidString(d.displayName, 0, 120)) &&
@@ -450,6 +598,64 @@ service cloud.firestore {
           (!('ownerName' in req) || ('ownerName' in res && isValidString(req.ownerName, 0, 120))) &&
           (!('namaPemilik' in req) || ('namaPemilik' in res && isValidString(req.namaPemilik, 0, 120)))
         );
+    }
+
+    function isValidStoreUpdateOnly() {
+      let req = request.resource.data;
+      let res = resource.data;
+      return isValidStore(req) &&
+        isValidStoreMigrationFields() &&
+        (
+          (res.ownerUid == request.auth.uid && isValidStoreEmail(req.email)) ||
+          (res.ownerUid != request.auth.uid && areImmutableFieldsUnchanged(['email', 'passwordPolicyVerified']))
+        );
+    }
+
+    function isValidStaffMember(data, memberKey, storeId) {
+      let d = data;
+      return d.keys().hasAll([
+          'id', 'storeId', 'ownerUid', 'email', 'displayName',
+          'role', 'permissions', 'active', 'updatedAt'
+        ]) &&
+        d.keys().hasOnly([
+          'id', 'storeId', 'ownerUid', 'email', 'displayName',
+          'role', 'permissions', 'active', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidString(d.id, 3, 254) && d.id == memberKey &&
+        isValidString(d.storeId, 4, 80) && d.storeId == storeId &&
+        isValidString(d.ownerUid, 4, 128) &&
+        isValidEmail(d.email) && d.email.lower() == memberKey &&
+        isValidString(d.displayName, 1, 80) &&
+        d.role in ['pemilik', 'karyawan'] &&
+        isValidPermissionsMap(d.permissions) &&
+        d.active is bool &&
+        (!('createdAt' in d) || d.createdAt is timestamp) &&
+        d.updatedAt is timestamp &&
+        d.updatedAt == request.time;
+    }
+
+    function isValidStoreAccess(data, accessId) {
+      let d = data;
+      return d.keys().hasAll([
+          'id', 'storeId', 'storeName', 'ownerUid', 'email', 'displayName',
+          'role', 'permissions', 'active', 'updatedAt'
+        ]) &&
+        d.keys().hasOnly([
+          'id', 'storeId', 'storeName', 'ownerUid', 'email', 'displayName',
+          'role', 'permissions', 'active', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidString(d.id, 6, 340) && d.id == accessId &&
+        isValidString(d.storeId, 4, 80) &&
+        isValidString(d.storeName, 1, 100) &&
+        isValidString(d.ownerUid, 4, 128) &&
+        isValidEmail(d.email) &&
+        isValidString(d.displayName, 1, 80) &&
+        d.role in ['pemilik', 'karyawan'] &&
+        isValidPermissionsMap(d.permissions) &&
+        d.active is bool &&
+        (!('createdAt' in d) || d.createdAt is timestamp) &&
+        d.updatedAt is timestamp &&
+        d.updatedAt == request.time;
     }
 
     function isValidCategory(data, categoryId) {
@@ -550,7 +756,7 @@ service cloud.firestore {
           'items', 'discount', 'heldAt', 'serverCreatedAt'
         ]) &&
         d.id == holdId &&
-        d.id is string && d.id.size() <= 64 &&
+        d.id is string && d.id.size() >= 1 && d.id.size() <= 64 &&
         d.label is string && d.label.size() <= 120 &&
         d.orderType in ['dine_in', 'takeaway', 'delivery'] &&
         d.tableNumber is string && d.tableNumber.size() <= 60 &&
@@ -578,8 +784,8 @@ service cloud.firestore {
           'serviceChargeAmount', 'taxRate', 'taxAmount', 'total', 'payment',
           'kitchenStatus', 'status', 'voidReason', 'voidedAt'
         ]) &&
-        d.id == orderId &&
-        d.invoiceNumber is string && d.invoiceNumber.size() <= 40 &&
+        isValidString(d.id, 1, 64) && d.id == orderId &&
+        isValidString(d.invoiceNumber, 1, 40) &&
         isValidDateString(d.createdAt) &&
         d.serverCreatedAt is timestamp &&
         d.orderType in ['dine_in', 'takeaway', 'delivery'] &&
@@ -732,49 +938,171 @@ service cloud.firestore {
     }
 
     // ===============================================================
-    // Collection Rules: Strictly Owner-Isolated (/stores/{userId})
+    // Collection Rules: Top-Level Store Access Index (/store_access/{accessId})
     // ===============================================================
 
-    match /stores/{userId} {
-      allow read: if isOwner(userId);
-      allow create: if isOwner(userId) &&
-        ownerUidUnchanged(userId) &&
+    match /store_access/{accessId} {
+      allow read: if isAuthenticated() && (
+        resource.data.ownerUid == request.auth.uid ||
+        (hasEmailClaim() && resource.data.email == staffEmailKey()) ||
+        isStoreOwner(resource.data.storeId) ||
+        hasStaffPermission(resource.data.storeId, 'settings')
+      );
+
+      allow create: if isAuthenticated() &&
+        isValidStoreAccess(request.resource.data, accessId) &&
+        (!('createdAt' in request.resource.data) || request.resource.data.createdAt == request.time) &&
+        storeOwnerUidMatches(request.resource.data.storeId, request.resource.data.ownerUid) &&
+        (
+          isStoreOwner(request.resource.data.storeId) ||
+          isStoreOwnerAfter(request.resource.data.storeId) ||
+          isPemilikStaff(request.resource.data.storeId) ||
+          (
+            hasStaffPermission(request.resource.data.storeId, 'settings') &&
+            request.resource.data.role == 'karyawan' &&
+            (!hasEmailClaim() || request.resource.data.email.lower() != staffEmailKey())
+          )
+        );
+
+      allow update: if isAuthenticated() &&
+        isValidStoreAccess(request.resource.data, accessId) &&
+        areImmutableFieldsUnchanged(['id', 'storeId', 'ownerUid', 'email']) &&
+        (
+          !('createdAt' in resource.data)
+            ? (!('createdAt' in request.resource.data) || request.resource.data.createdAt == request.time)
+            : (areImmutableFieldsUnchanged(['createdAt']) && request.resource.data.createdAt is timestamp)
+        ) &&
+        (
+          resource.data.ownerUid == request.auth.uid ||
+          isStoreOwner(resource.data.storeId) ||
+          isPemilikStaff(resource.data.storeId) ||
+          (
+            hasStaffPermission(resource.data.storeId, 'settings') &&
+            (
+              areImmutableFieldsUnchanged(['role', 'permissions', 'active']) ||
+              (
+                resource.data.role == 'karyawan' &&
+                request.resource.data.role == 'karyawan' &&
+                (!hasEmailClaim() || resource.data.email.lower() != staffEmailKey())
+              )
+            )
+          )
+        );
+
+      allow delete: if isAuthenticated() && (
+        resource.data.ownerUid == request.auth.uid ||
+        isStoreOwner(resource.data.storeId) ||
+        isPemilikStaff(resource.data.storeId) ||
+        (hasStaffPermission(resource.data.storeId, 'settings') && resource.data.role == 'karyawan')
+      );
+    }
+
+    // ===============================================================
+    // Collection Rules: Multi-Store & RBAC (/stores/{storeId})
+    // ===============================================================
+
+    match /stores/{storeId} {
+      allow read: if isAuthenticated() && (
+        storeId == request.auth.uid ||
+        resource.data.ownerUid == request.auth.uid ||
+        isActiveStaff(storeId)
+      );
+
+      allow create: if isAuthenticated() &&
+        'ownerUid' in request.resource.data &&
+        request.resource.data.ownerUid == request.auth.uid &&
         hasOnlyAllowedFields([
           'ownerUid', 'namaToko', 'email', 'passwordPolicyVerified', 'createdAt', 'updatedAt'
         ]) &&
-        isValidStore(request.resource.data, userId) &&
-        request.resource.data.createdAt == request.time;
-      allow update: if isOwner(userId) &&
+        isValidStore(request.resource.data) &&
+        isValidStoreEmail(request.resource.data.email) &&
+        request.resource.data.createdAt == request.time &&
+        storeId.size() >= 4 &&
+        storeId.size() <= 80;
+
+      allow update: if isAuthenticated() &&
+        'ownerUid' in resource.data &&
+        (resource.data.ownerUid == request.auth.uid || hasStaffPermission(storeId, 'settings')) &&
         ownerUidNotModified() &&
         areImmutableFieldsUnchanged(['ownerUid', 'createdAt']) &&
-        isValidStore(request.resource.data, userId) &&
-        isValidStoreMigrationFields();
-      allow delete: if false;
+        isValidStoreUpdateOnly();
+
+      allow delete: if isAuthenticated() &&
+        'ownerUid' in resource.data &&
+        resource.data.ownerUid == request.auth.uid &&
+        storeId != request.auth.uid;
+
+      // Staff Members (Pemilik & Karyawan RBAC)
+      match /staff_members/{memberKey} {
+        allow read: if isStoreOwner(storeId) ||
+          hasStaffPermission(storeId, 'settings') ||
+          (hasEmailClaim() && staffEmailKey() == memberKey);
+
+        allow create: if isValidStaffMember(request.resource.data, memberKey, storeId) &&
+          (!('createdAt' in request.resource.data) || request.resource.data.createdAt == request.time) &&
+          storeOwnerUidMatches(storeId, request.resource.data.ownerUid) &&
+          (
+            isStoreOwner(storeId) ||
+            isStoreOwnerAfter(storeId) ||
+            isPemilikStaff(storeId) ||
+            (
+              hasStaffPermission(storeId, 'settings') &&
+              request.resource.data.role == 'karyawan' &&
+              (!hasEmailClaim() || staffEmailKey() != memberKey)
+            )
+          );
+
+        allow update: if isValidStaffMember(request.resource.data, memberKey, storeId) &&
+          areImmutableFieldsUnchanged(['id', 'storeId', 'ownerUid']) &&
+          (
+            !('createdAt' in resource.data)
+              ? (!('createdAt' in request.resource.data) || request.resource.data.createdAt == request.time)
+              : (areImmutableFieldsUnchanged(['createdAt']) && request.resource.data.createdAt is timestamp)
+          ) &&
+          (
+            isStoreOwner(storeId) ||
+            isPemilikStaff(storeId) ||
+            (
+              hasStaffPermission(storeId, 'settings') &&
+              resource.data.role == 'karyawan' &&
+              request.resource.data.role == 'karyawan' &&
+              (
+                !hasEmailClaim() ||
+                staffEmailKey() != memberKey ||
+                areImmutableFieldsUnchanged(['role', 'permissions', 'active'])
+              )
+            )
+          );
+
+        allow delete: if isStoreOwner(storeId) ||
+          isPemilikStaff(storeId) ||
+          (hasStaffPermission(storeId, 'settings') && resource.data.role == 'karyawan');
+      }
 
       // Obsolete legacy subcollections (owner read/delete only for client auto-cleanup; create/update denied)
       match /daftar_akun/{docId} {
-        allow read, delete: if isOwner(userId);
+        allow read, delete: if isStoreOwner(storeId);
         allow create, update: if false;
       }
 
       match /laporan_settings/{docId} {
-        allow read, delete: if isOwner(userId);
+        allow read, delete: if isStoreOwner(storeId);
         allow create, update: if false;
       }
 
       match /laporan_shifts/{shiftId} {
-        allow read, delete: if isOwner(userId);
+        allow read, delete: if isStoreOwner(storeId);
         allow create, update: if false;
       }
 
       // Page: Menu & Stok — Categories
       match /menu_categories/{categoryId} {
-        allow read: if isOwner(userId);
-        allow create: if isOwner(userId) &&
+        allow read: if isActiveStaff(storeId) || isStoreOwner(storeId);
+        allow create: if hasStaffPermission(storeId, 'catalog') &&
           isValidCategory(request.resource.data, categoryId) &&
           'createdAt' in request.resource.data &&
           request.resource.data.createdAt == request.time;
-        allow update: if isOwner(userId) &&
+        allow update: if hasStaffPermission(storeId, 'catalog') &&
           isValidCategory(request.resource.data, categoryId) &&
           (!('id' in resource.data) || areImmutableFieldsUnchanged(['id'])) &&
           (
@@ -791,91 +1119,101 @@ service cloud.firestore {
               )
             )
           );
-        allow delete: if isOwner(userId);
+        allow delete: if hasStaffPermission(storeId, 'catalog');
       }
 
       // Page: Menu & Stok — Modifier Groups
       match /menu_modifiers/{groupId} {
-        allow read: if isOwner(userId);
-        allow create: if isOwner(userId) &&
+        allow read: if isActiveStaff(storeId) || isStoreOwner(storeId);
+        allow create: if hasStaffPermission(storeId, 'catalog') &&
           isValidModifierGroup(request.resource.data, groupId);
-        allow update: if isOwner(userId) &&
+        allow update: if hasStaffPermission(storeId, 'catalog') &&
           isValidModifierGroup(request.resource.data, groupId) &&
           (!('id' in resource.data) || areImmutableFieldsUnchanged(['id']));
-        allow delete: if isOwner(userId);
+        allow delete: if hasStaffPermission(storeId, 'catalog');
       }
 
       // Page: Menu & Stok — Products
       match /menu_products/{productId} {
-        allow read: if isOwner(userId);
-        allow create: if isOwner(userId) &&
+        allow read: if isActiveStaff(storeId) || isStoreOwner(storeId);
+        allow create: if hasStaffPermission(storeId, 'catalog') &&
           isValidProduct(request.resource.data, productId) &&
           'createdAt' in request.resource.data &&
           request.resource.data.createdAt == request.time;
-        allow update: if isOwner(userId) &&
-          (
-            isValidProductStockUpdate() ||
+        allow update: if (
+            hasAnyStaffPermission(storeId, ['pos', 'voidOrder', 'catalog']) &&
+            isValidProductStockUpdate()
+          ) || (
+            hasStaffPermission(storeId, 'catalog') &&
+            isValidProduct(request.resource.data, productId) &&
+            (!('id' in resource.data) || areImmutableFieldsUnchanged(['id'])) &&
             (
-              isValidProduct(request.resource.data, productId) &&
-              (!('id' in resource.data) || areImmutableFieldsUnchanged(['id'])) &&
               (
+                'createdAt' in resource.data &&
+                areImmutableFieldsUnchanged(['createdAt']) &&
+                request.resource.data.createdAt is timestamp
+              ) ||
+              (
+                !('createdAt' in resource.data) &&
                 (
-                  'createdAt' in resource.data &&
-                  areImmutableFieldsUnchanged(['createdAt']) &&
-                  request.resource.data.createdAt is timestamp
-                ) ||
-                (
-                  !('createdAt' in resource.data) &&
-                  (
-                    !('createdAt' in request.resource.data) ||
-                    request.resource.data.createdAt == request.time
-                  )
+                  !('createdAt' in request.resource.data) ||
+                  request.resource.data.createdAt == request.time
                 )
               )
             )
           );
-        allow delete: if isOwner(userId);
+        allow delete: if hasStaffPermission(storeId, 'catalog');
       }
 
       // Page: Kasir — Held Orders
       match /kasir_holds/{holdId} {
-        allow read: if isOwner(userId);
-        allow create: if isOwner(userId) &&
+        allow read: if hasAnyStaffPermission(storeId, ['pos', 'shiftDrawer']);
+        allow create: if hasStaffPermission(storeId, 'pos') &&
           isValidHeldOrder(request.resource.data, holdId) &&
           request.resource.data.serverCreatedAt == request.time;
         allow update: if false;
-        allow delete: if isOwner(userId);
+        allow delete: if hasAnyStaffPermission(storeId, ['pos', 'shiftDrawer']);
       }
 
       // Page: Pesanan — Completed & Voided Transactions
       match /pesanan_orders/{orderId} {
-        allow read: if isOwner(userId);
-        allow create: if isOwner(userId) &&
+        allow read: if hasAnyStaffPermission(storeId, ['pos', 'orders', 'reports', 'shiftDrawer']);
+        allow create: if hasStaffPermission(storeId, 'pos') &&
           isValidOrder(request.resource.data, orderId) &&
           request.resource.data.serverCreatedAt == request.time;
-        allow update: if isOwner(userId) &&
-          isValidOrderUpdate();
-        allow delete: if isOwner(userId);
+        allow update: if isValidOrderUpdate() &&
+          (
+            (
+              request.resource.data.diff(resource.data).affectedKeys().hasOnly(['kitchenStatus']) &&
+              hasStaffPermission(storeId, 'orders')
+            ) ||
+            (
+              request.resource.data.status == 'void' &&
+              request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'kitchenStatus', 'voidReason', 'voidedAt']) &&
+              hasStaffPermission(storeId, 'voidOrder')
+            )
+          );
+        allow delete: if hasStaffPermission(storeId, 'shiftDrawer');
       }
 
       // Page: Laporan Penjualan — Consolidated Shift Closing Financial Reports
       match /laporan_jualan/{reportId} {
-        allow read: if isOwner(userId);
-        allow create: if isOwner(userId) &&
+        allow read: if hasAnyStaffPermission(storeId, ['reports', 'shiftDrawer']);
+        allow create: if hasStaffPermission(storeId, 'shiftDrawer') &&
           isValidFinancialReport(request.resource.data, reportId) &&
           request.resource.data.serverCreatedAt == request.time;
         allow update: if false;
-        allow delete: if isOwner(userId);
+        allow delete: if isStoreOwner(storeId);
       }
 
       // Page: Pengaturan — Store Settings, Tax, Service Charge, Tables & QRIS
       match /pengaturan_toko/{settingId} {
-        allow read: if isOwner(userId);
-        allow create: if isOwner(userId) &&
+        allow read: if isActiveStaff(storeId) || isStoreOwner(storeId);
+        allow create: if (hasStaffPermission(storeId, 'settings') || isStoreOwnerAfter(storeId)) &&
           isValidStoreSettings(request.resource.data, settingId) &&
           'createdAt' in request.resource.data &&
           request.resource.data.createdAt == request.time;
-        allow update: if isOwner(userId) &&
+        allow update: if isStoreOwnerOrPemilik(storeId) &&
           isValidStoreSettings(request.resource.data, settingId) &&
           (!('id' in resource.data) || areImmutableFieldsUnchanged(['id'])) &&
           (
@@ -892,7 +1230,7 @@ service cloud.firestore {
               )
             )
           );
-        allow delete: if isOwner(userId);
+        allow delete: if isStoreOwner(storeId) || hasStaffPermission(storeId, 'settings');
       }
     }
 

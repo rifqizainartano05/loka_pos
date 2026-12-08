@@ -211,3 +211,40 @@ export interface PosDatabase {
 }
 
 export type ActiveTab = 'pos' | 'orders' | 'catalog' | 'reports' | 'settings'
+
+export type StoreRole = 'pemilik' | 'karyawan'
+
+export type StorePermissionKey =
+  | 'pos'
+  | 'orders'
+  | 'voidOrder'
+  | 'catalog'
+  | 'reports'
+  | 'settings'
+  | 'shiftDrawer'
+
+export type StorePermissions = Record<StorePermissionKey, boolean>
+
+export interface StaffMember {
+  id: string
+  storeId: string
+  ownerUid: string
+  email: string
+  displayName: string
+  role: StoreRole
+  permissions: StorePermissions
+  active: boolean
+  createdAt?: string
+  updatedAt?: string
+}
+
+export interface StoreSummary {
+  id: string
+  namaToko: string
+  email: string
+  ownerUid: string
+  role: StoreRole
+  permissions: StorePermissions
+  isPrimaryOwner: boolean
+  active: boolean
+}

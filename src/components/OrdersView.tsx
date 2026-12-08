@@ -26,6 +26,7 @@ import { ReceiptModal } from './ReceiptModal'
 interface OrdersViewProps {
   transactions: Transaction[]
   settings: StoreSettings
+  canVoid?: boolean
   onVoidTransaction: (txId: string, reason: string) => void
   onFinishQueueOrder: (tx: Transaction) => void
 }
@@ -279,6 +280,7 @@ function RailCurtainOrderCard({
 export function OrdersView({
   transactions,
   settings,
+  canVoid = true,
   onVoidTransaction,
   onFinishQueueOrder,
 }: OrdersViewProps) {
@@ -314,7 +316,7 @@ export function OrdersView({
 
   const handleConfirmVoid = (e: React.FormEvent) => {
     e.preventDefault()
-    if (!voidTarget) return
+    if (!voidTarget || !canVoid) return
     onVoidTransaction(voidTarget.id, voidReason)
     setVoidTarget(null)
     setVoidReason('')
@@ -525,7 +527,7 @@ export function OrdersView({
                             >
                               Struk
                             </button>
-                            {tx.status === 'paid' && (
+                            {tx.status === 'paid' && canVoid && (
                               <button
                                 type="button"
                                 onClick={() => setVoidTarget(tx)}
